@@ -1,0 +1,25 @@
+{{$doc := include .OriginalReq.URL.Path | splitFrontMatter}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{if $doc.Meta.key}}{{$doc.Meta.key}} · {{end}}{{.OriginalReq.URL.Path}}</title>
+<style>
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 80rem; margin: 1.5rem auto; padding: 0 1rem; color: #222; }
+nav { font-size: .9em; margin-bottom: 1rem; }
+table { border-collapse: collapse; margin: 1rem 0; }
+th, td { border: 1px solid #ccc; padding: .3rem .6rem; vertical-align: top; text-align: left; }
+th { background: #f4f4f4; }
+code, pre { background: #f6f6f6; font-size: .9em; }
+pre { padding: .75rem; overflow-x: auto; }
+dl.meta { display: grid; grid-template-columns: max-content 1fr; gap: .15rem 1rem; background: #f6f8fa; padding: .75rem 1rem; border-radius: 4px; }
+dl.meta dt { font-weight: 600; }
+dl.meta dd { margin: 0; }
+img { max-width: 100%; }
+</style>
+</head>
+<body>
+<nav><a href="/">qa/journeys</a> · <a href="./">this folder</a> · <a href="{{.OriginalReq.URL.Path}}?raw=1">raw</a></nav>
+{{if $doc.Meta}}<dl class="meta">{{range $k, $v := $doc.Meta}}<dt>{{$k}}</dt><dd>{{$v}}</dd>{{end}}</dl>{{end}}
+{{markdown $doc.Body}}
+</body>
+</html>

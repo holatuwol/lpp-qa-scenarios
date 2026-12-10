@@ -1,0 +1,37 @@
+# Serves qa/journeys read-only, with Markdown rendered as HTML. Started by scripts/serve.py.
+# In Docker the defaults apply; a local caddy binary gets JOURNEYS, RENDER, BIND and PORT.
+{
+	admin off
+	auto_https off
+}
+
+http://:{$PORT:80} {
+	bind {$BIND:0.0.0.0}
+	root * {$JOURNEYS:/srv}
+
+	@source path *.groovy *.py *.mjs *.tsv *.txt
+	header @source Content-Type "text/plain; charset=utf-8"
+
+	@raw {
+		path *.md
+		query raw=1
+	}
+	header @raw Content-Type "text/plain; charset=utf-8"
+
+	@md {
+		path *.md
+		not query raw=1
+	}
+	handle @md {
+		root * {$RENDER:/etc/caddy}
+		rewrite * /md.html
+		templates {
+			root {$JOURNEYS:/srv}
+		}
+		file_server
+	}
+
+	handle {
+		file_server browse
+	}
+}
