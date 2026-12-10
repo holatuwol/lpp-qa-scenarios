@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Run scenario scripts against a Liferay portal, one at a time.
+
+Usage:
+    run.py [--url URL] [--user EMAIL] [--password PW] [--timeout S] [--no-log]
+           SCRIPT_OR_DIR [...]
+
+Script types, by extension:
+    .groovy  posted to the Server Administration script console
+    .py      run with python3 -I; `import liferay` works (scripts/liferay.py)
+    .mjs     run with node; the Playwright helper is at process.env.LR_BROWSER_LIB
+A directory runs every reproduce.* and related-*.* in it, sorted. Files named
+*.part.* are helpers that other scripts load, and are never run directly.
+
+For every script the runner:
+  - prints its output, and saves it to <script>.out.txt
+  - for each "@@FETCH <path>" line, GETs the page with the admin session and saves
+    it to <script>.fetch/<n>.html ("@@FETCHED <status> <bytes> <file> <path>")
+  - unless --no-log, prints the ERROR/WARN entries the portal logged while the
+    script ran ("@@LOG <n> new entries", saved to <script>.portal-log.txt)
+  - prints "@@VERDICT <script> <VERDICT>" (MISSING when no @@RESULT was printed)
+
+With --label NAME, results go to <script dir>/runs/NAME/: per script <name>.json
+(verdict, checks, normalized log/console/network signatures, per run), its output
+and log files, and ENV.json (portal version, installed patches as System Administration shows them, and fingerprints
+of the classes and JSPs listed in <script dir>/FIX.json). compare.py diffs two
+labels. --repeat N runs every script N times, to tell flaky from stable results.
+
+--cleanup sets what scripts do with the data they create (LR_CLEANUP for .py and
+.mjs, CLEANUP_MODE for .groovy). Kept data is listed in <script dir>/KEPT.tsv;
+cleanup.py removes it later.
+
+Exit codes: 0 every script ran, 1 a script raised an error or gave no verdict,
+2 the portal could not be reached or sign-in failed, 3 the script console is
+disabled, 4 a browser script could not start (run setup_browser.py).
+Standard library only.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import liferay  # noqa: E402
+
+RUNNABLE = (".groovy", ".py", ".mjs")
+
+
+def expand(targets):
+    for target in targets:
+        if os.path.isdir(target):
+            names = sorted(os.listdir(target))
+            for name in names:
+                if ".part." in name or not name.endswith(RUNNABLE):
+                    continue
+                if name.startswith(("reproduce.", "related-", "regression-", "baseline-")):
+                    yield os.path.join(target, name)
+        else:
+            yield target
+
+
+def run_groovy(portal, path):
+    with open(path, encoding="utf-8") as f:
+        ok, text = portal.groovy(f.read(), bindings={"CLEANUP_MODE": liferay.cleanup_mode()})
+    return (0 if ok else 1), text
+
+
+def run_python(portal, path, timeout):
+    bootstrap = (
+        "import runpy, sys; sys.path.insert(0, sys.argv[1]); "
+        "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+    )
+    env = liferay.browser_env(portal, os.path.splitext(path)[0] + ".artifacts")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", bootstrap, liferay.SCRIPTS_DIR, os.path.abspath(path)],
+        env=env, capture_output=True, text=True, timeout=timeout,
+        cwd=os.path.dirname(os.path.abspath(path)),
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def run_node(portal, path, timeout):
+    env = liferay.browser_env(portal, os.path.splitext(path)[0] + ".artifacts")
+    proc = subprocess.run(
+        ["node", os.path.abspath(path)], env=env, capture_output=True, text=True,
+        timeout=timeout, cwd=os.path.dirname(os.path.abspath(path)),
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def script_sha(path):
+    """Hash of the script and the *.part.* helpers next to it, to detect edits between labels."""
+    digest = hashlib.sha256()
+    folder = os.path.dirname(os.path.abspath(path))
+    for name in [os.path.basename(path)] + sorted(n for n in os.listdir(folder) if ".part." in n and n.endswith(RUNNABLE)):
+        with open(os.path.join(folder, name), "rb") as f:
+            digest.update(name.encode() + b"\0" + f.read())
+    return digest.hexdigest()[:12]
+
+
+def run_once(portal, path, args):
+    """Run one script once. Returns (code, text, log_entries); raises on portal problems."""
+    mark = None if args.no_log else portal.log_mark()
+    if path.endswith(".groovy"):
+        code, text = run_groovy(portal, path)
+    elif path.endswith(".py"):
+        code, text = run_python(portal, path, args.timeout)
+    else:
+        code, text = run_node(portal, path, args.timeout)
+    text = text.rstrip()
+    print(text, flush=True)
+
+    fetches = re.findall(r"^@@FETCH\s+(\S+)", text, re.M)
+    if fetches:
+        fetch_dir = path + ".fetch"
+        os.makedirs(fetch_dir, exist_ok=True)
+        for n, target in enumerate(fetches, 1):
+            fcode, body = portal.fetch(target)
+            file = os.path.join(fetch_dir, f"{n}.html")
+            with open(file, "wb") as f:
+                f.write(body)
+            line = f"@@FETCHED {fcode} {len(body)} {file} {target}"
+            print(line)
+            text += "\n" + line
+
+    entries = []
+    if not args.no_log:
+        entries = portal.log_since(mark)
+        heads = [e for e in entries if re.match(r"^\d{4}-", e)]
+        print(f"@@LOG {len(heads)} new ERROR/WARN entries")
+        for e in heads[:10]:
+            print(f"   {e[:300]}")
+    return code, text, entries
+
+
+def record_kept(script_dir, name, text, url):
+    """Append every "@@KEPT <run id> ..." line to <script dir>/KEPT.tsv, for cleanup.py."""
+    kept = re.findall(r"^@@KEPT\s+(\S+)(.*)$", text, re.M)
+    if not kept:
+        return
+    changed = "; ".join(c.strip() for c in re.findall(r"^@@CHANGED\s+(.*)$", text, re.M))
+    path = os.path.join(script_dir, "KEPT.tsv")
+    new = not os.path.exists(path)
+    with open(path, "a", encoding="utf-8") as f:
+        if new:
+            f.write("run_id\tscript\twhen\turl\tnote\n")
+        for run_id, note in kept:
+            note = note.strip() + (f" settings left changed: {changed}" if changed else "")
+            f.write(f"{run_id}\t{name}\t{time.strftime('%Y-%m-%d %H:%M')}\t{url}\t{note}\n")
+    print(f"@@KEPT_RECORDED {path}")
+
+
+def record_env(portal, script_dir, label_dir):
+    """Write ENV.json for a labelled run: portal facts, and fingerprints of the code FIX.json lists."""
+    env_file = os.path.join(label_dir, "ENV.json")
+    if os.path.exists(env_file):
+        return
+    env = {"url": portal.url}
+    try:
+        env["portal"] = portal.info()
+    except Exception as e:  # noqa: BLE001
+        env["portal_error"] = str(e)[:300]
+    env["system_admin"] = portal.server_admin_info()
+    fix_file = os.path.join(script_dir, "FIX.json")
+    if os.path.isfile(fix_file):
+        with open(fix_file, encoding="utf-8") as f:
+            fix = json.load(f)
+        env["fingerprints"] = portal.fingerprints(fix.get("classes", []), fix.get("jsps", []))
+    with open(env_file, "w", encoding="utf-8") as f:
+        json.dump(env, f, indent=2)
+
+
+def main():
+    url, user, password = liferay.env_settings()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--url", default=url)
+    parser.add_argument("--user", default=user)
+    parser.add_argument("--password", default=password)
+    parser.add_argument("--timeout", type=int, default=600)
+    parser.add_argument("--no-log", action="store_true")
+    parser.add_argument("--label", help="record results under <script dir>/runs/<label>/ for compare.py")
+    parser.add_argument("--repeat", type=int, default=1, help="run each script N times (flaky detection)")
+    parser.add_argument("--cleanup", choices=liferay.CLEANUP_MODES, default=liferay.cleanup_mode(),
+                        help="always: delete test data; on-pass: keep it unless the result is "
+                             "NOT_REPRODUCED; keep: never delete (default: LR_CLEANUP, else always)")
+    parser.add_argument("scripts", nargs="+")
+    args = parser.parse_args()
+    os.environ["LR_CLEANUP"] = args.cleanup
+
+    portal = liferay.Portal(args.url, args.user, args.password, args.timeout)
+    try:
+        portal.login()
+    except liferay.PortalUnavailable as e:
+        print(f"PORTAL_UNAVAILABLE: {e}", file=sys.stderr)
+        return 2
+
+    status = 0
+    for path in expand(args.scripts):
+        if not path.endswith(RUNNABLE):
+            print(f"skipped {path}: not a {', '.join(RUNNABLE)} file")
+            continue
+        script_dir, name = os.path.split(os.path.abspath(path))
+        label_dir = os.path.join(script_dir, "runs", args.label) if args.label else None
+        if label_dir:
+            os.makedirs(label_dir, exist_ok=True)
+            record_env(portal, script_dir, label_dir)
+        runs = []
+        for n in range(1, args.repeat + 1):
+            print(f"===== {path}" + (f" (run {n}/{args.repeat})" if args.repeat > 1 else ""), flush=True)
+            started = time.time()
+            try:
+                code, text, entries = run_once(portal, path, args)
+            except liferay.ConsoleDisabled as e:
+                print(f"SCRIPT_CONSOLE_DISABLED: {e}", file=sys.stderr)
+                return 3
+            except liferay.PortalUnavailable as e:
+                print(f"PORTAL_UNAVAILABLE: {e}", file=sys.stderr)
+                return 2
+            except subprocess.TimeoutExpired:
+                code, text, entries = 1, f"@@RESULT ERROR timed out after {args.timeout}s", []
+
+            results = re.findall(r"^@@RESULT\s+(\S+)\s*(.*)$", text, re.M)
+            verdict, reason = results[-1] if results else ("MISSING", "")
+            if path.endswith(".mjs") and code == 4:
+                print("BROWSER_UNAVAILABLE: run setup_browser.py", file=sys.stderr)
+                status = max(status, 4)
+            elif code != 0 or verdict in ("MISSING", "ERROR"):
+                print("===== SCRIPT_ERROR")
+                status = max(status, 1)
+            print(f"@@VERDICT {path} {verdict}", flush=True)
+
+            record_kept(script_dir, name, text, portal.url)
+
+            suffix = f".{n}" if args.repeat > 1 else ""
+            out_base = os.path.join(label_dir, name + suffix) if label_dir else path
+            with open(out_base + ".out.txt", "w", encoding="utf-8") as f:
+                f.write(text + "\n")
+            if entries:
+                with open(out_base + ".portal-log.txt", "w", encoding="utf-8") as f:
+                    f.write("\n".join(entries) + "\n")
+            console, net = liferay.side_signals(text)
+            runs.append({
+                "verdict": verdict,
+                "reason": reason,
+                "exit": code,
+                "seconds": round(time.time() - started, 1),
+                "checks": liferay.checks_of(text),
+                "log": sorted({liferay.log_signature(e) for e in entries if re.match(r"^\d{4}-", e)}),
+                "console": console,
+                "net": net,
+            })
+        if label_dir:
+            record = {"script": name, "label": args.label, "url": portal.url,
+                      "sha": script_sha(path), "runs": runs}
+            with open(os.path.join(label_dir, name + ".json"), "w", encoding="utf-8") as f:
+                json.dump(record, f, indent=2)
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

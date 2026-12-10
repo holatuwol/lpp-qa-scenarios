@@ -1,0 +1,216 @@
+// Browser helper for .mjs scenarios (Playwright, Chromium, headless).
+//
+// Use from a scenario script:
+//   const lr = await import(process.env.LR_BROWSER_LIB);
+//   await lr.run('LPP-12345', async ({ page, step, check, verdict, note }) => { ... });
+//
+// The runner (run.py) and liferay.py's browser() set LIFERAY_URL / LIFERAY_USER /
+// LIFERAY_PASSWORD / LR_ARTIFACTS / LR_PARAMS. Output follows the same protocol as
+// the Groovy template: "-- step", "@@CHECK", one "@@RESULT", plus:
+//   @@CONSOLE <type> <text>          browser console errors and uncaught page errors
+//   @@NET <status|FAILED> <method> <url>   failed requests and responses >= 400
+//   @@SHOT <file>                    screenshot saved in LR_ARTIFACTS
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+let chromium;
+try {
+	({ chromium } = await import('playwright-core'));
+}
+catch (error) {
+	console.log('@@RESULT ERROR playwright-core is not installed; run scripts/setup_browser.py');
+	process.exit(4);
+}
+
+export const URL = (process.env.LIFERAY_URL || 'http://localhost:8080').replace(/\/$/, '');
+export const USER = process.env.LIFERAY_USER || 'test@liferay.com';
+export const PASSWORD = process.env.LIFERAY_PASSWORD || 'test';
+export const ARTIFACTS = process.env.LR_ARTIFACTS || path.resolve('artifacts');
+
+export function params() {
+	return JSON.parse(process.env.LR_PARAMS || '{}');
+}
+
+const LOGIN_NS = '_com_liferay_login_web_portlet_LoginPortlet_';
+
+// Sign in through the real login form. Use for any user (pass email/password).
+export async function login(page, email = USER, password = PASSWORD) {
+	await page.goto(`${URL}/c/portal/login`, { waitUntil: 'domcontentloaded' });
+	await page.locator(`#${LOGIN_NS}login`).first().fill(email);
+	await page.locator(`#${LOGIN_NS}password`).first().fill(password);
+	// The form is "loginForm" in 7.4 / DXP 202x and "fm" in older versions.
+	await page.locator(`#${LOGIN_NS}loginForm button[type=submit], #${LOGIN_NS}fm button[type=submit]`).first().click();
+	await page.waitForFunction(() => window.themeDisplay && themeDisplay.isSignedIn(), null, { timeout: 30000 });
+}
+
+// Every <img> in the page and all its frames (review screens often render in iframes).
+export async function images(page) {
+	const result = [];
+	for (const frame of page.frames()) {
+		let list = [];
+		try {
+			list = await frame.$$eval('img', (imgs) => imgs.map((i) => ({
+				src: i.currentSrc || i.src,
+				complete: i.complete,
+				width: i.naturalWidth,
+				visible: !!(i.offsetWidth || i.offsetHeight || i.getClientRects().length),
+			})));
+		}
+		catch (error) {
+			continue;
+		}
+		for (const i of list) {
+			result.push({ ...i, frame: frame.url(), ok: i.complete && i.width > 0 });
+		}
+	}
+	return result;
+}
+
+// Wait until the network is quiet; Liferay pages keep some long-poll requests, so cap it.
+export async function settle(page, ms = 15000) {
+	try {
+		await page.waitForLoadState('networkidle', { timeout: ms });
+	}
+	catch (error) {
+		// keep going: some pages never go idle
+	}
+}
+
+export async function shot(page, name) {
+	fs.mkdirSync(ARTIFACTS, { recursive: true });
+	const file = path.join(ARTIFACTS, `${name.replace(/[^\w.-]+/g, '_')}.png`);
+	await page.screenshot({ path: file, fullPage: true });
+	console.log(`@@SHOT ${file}`);
+	return file;
+}
+
+export async function saveHtml(page, name) {
+	fs.mkdirSync(ARTIFACTS, { recursive: true });
+	const file = path.join(ARTIFACTS, `${name.replace(/[^\w.-]+/g, '_')}.html`);
+	fs.writeFileSync(file, await page.content());
+	console.log(`@@HTML ${file}`);
+	return file;
+}
+
+// Run a scenario: launches Chromium, signs in, collects console and network errors,
+// prints the verdict, closes the browser. body receives the context object below.
+export async function run(key, body, { signIn = true, locale = 'en-US', headless = true } = {}) {
+	const runId = `qa-${key}-${Date.now()}`;
+	const failures = [];
+	const consoleErrors = [];
+	const networkErrors = [];
+	const cleanups = [];
+	let result = null;
+
+	const step = (name) => console.log(`-- ${name}`);
+	const note = (text) => console.log(`   ${text}`);
+	// For MANUAL_CHECK only: open the end state, screenshot it, and print what to look for.
+	// The person looks at the screenshot (or the URL); they never repeat any step.
+	const look = async (url, correct, broken) => {
+		const target = url.startsWith('http') ? url : URL + url;
+		await page.goto(target, { waitUntil: 'domcontentloaded' });
+		await settle(page);
+		const file = await shot(page, `look-${Date.now()}`);
+		console.log(`@@LOOK ${target} :: ${correct} :: ${broken} :: ${file}`);
+	};
+	const check = (what, expected, actual) => {
+		const pass = JSON.stringify(expected) === JSON.stringify(actual);
+		console.log(`@@CHECK ${pass ? 'PASS' : 'FAIL'} ${what} expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`);
+		if (!pass) {
+			failures.push(what);
+		}
+		return pass;
+	};
+	const verdict = (value, reason) => {
+		if (result === null) {
+			result = value;
+			console.log(`@@RESULT ${value} ${reason}`);
+		}
+	};
+
+	const browser = await chromium.launch({ headless });
+	const context = await browser.newContext({ locale, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 1000 } });
+	const page = await context.newPage();
+
+	page.on('console', (message) => {
+		if (message.type() === 'error') {
+			consoleErrors.push(message.text());
+			console.log(`@@CONSOLE error ${message.text().slice(0, 500)}`);
+		}
+	});
+	page.on('pageerror', (error) => {
+		consoleErrors.push(String(error));
+		console.log(`@@CONSOLE pageerror ${String(error).slice(0, 500)}`);
+	});
+	page.on('requestfailed', (request) => {
+		const failure = request.failure();
+		if (failure && /ERR_ABORTED/.test(failure.errorText)) {
+			return;
+		}
+		networkErrors.push({ status: 'FAILED', url: request.url() });
+		console.log(`@@NET FAILED ${request.method()} ${request.url()} ${failure ? failure.errorText : ''}`);
+	});
+	page.on('response', (response) => {
+		if (response.status() >= 400) {
+			networkErrors.push({ status: response.status(), url: response.url() });
+			console.log(`@@NET ${response.status()} ${response.request().method()} ${response.url()}`);
+		}
+	});
+
+	console.log(`run=${runId} url=${URL} user=${USER} locale=${locale}`);
+
+	const ctx = {
+		URL, browser, check, cleanups, consoleErrors, context, images, login, look, networkErrors, note,
+		page, params: params(), runId, saveHtml, settle, shot, step, verdict,
+		goto: async (p, opts = {}) => {
+			const response = await page.goto(p.startsWith('http') ? p : URL + p, { waitUntil: 'domcontentloaded', ...opts });
+			await settle(page);
+			return response;
+		},
+	};
+
+	try {
+		if (signIn) {
+			step('sign in');
+			await login(page);
+		}
+		await body(ctx);
+		if (failures.length) {
+			verdict('REPRODUCED', `failed checks: ${failures.join(', ')}`);
+		}
+		else {
+			verdict('NOT_REPRODUCED', 'all checks passed');
+		}
+	}
+	catch (error) {
+		console.log(error && error.stack ? error.stack : String(error));
+		try {
+			await shot(page, 'error');
+		}
+		catch (ignored) {
+			// page may be gone
+		}
+		verdict('ERROR', `${error && error.name}: ${error && error.message}`.split('\n')[0]);
+	}
+	finally {
+		// LR_CLEANUP from run.py: always (default), on-pass, or keep. MANUAL_CHECK always keeps.
+		const mode = ['always', 'on-pass', 'keep'].includes(process.env.LR_CLEANUP) ? process.env.LR_CLEANUP : 'always';
+		const clean = result !== 'MANUAL_CHECK' && (mode === 'always' || (mode === 'on-pass' && result === 'NOT_REPRODUCED'));
+		if (clean) {
+			for (const cleanup of cleanups.reverse()) {
+				try {
+					await cleanup();
+				}
+				catch (error) {
+					console.log(`cleanup failed: ${error}`);
+				}
+			}
+		}
+		else {
+			console.log(`@@KEPT ${runId} cleanup=${mode} result=${result}`);
+		}
+		console.log(`@@SUMMARY console_errors=${consoleErrors.length} network_errors=${networkErrors.length}`);
+		await browser.close();
+	}
+}
