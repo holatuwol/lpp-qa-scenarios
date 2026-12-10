@@ -95,7 +95,8 @@ AT = None  # --at: a revision whose tree replaces the working tree for every sea
 
 
 def git(repo, *args, check=False):
-    proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
     if check and proc.returncode:
         sys.exit(proc.stderr.strip())
     return proc.stdout
@@ -159,9 +160,9 @@ def fix_cutoff(repo, keys, commits, window=48 * 3600):
     for key in keys:
         found += git(repo, "log", "--all", "--format=%H", f"--grep={key}\\b", "-E").split()
     landed = {}
-    for sha in dict.fromkeys(found):
+    for sha in dict.fromkeys(s for s in found if has_parent(repo, s)):
         diff = git(repo, "show", "--format=", sha)
-        pid = subprocess.run(["git", "-C", repo, "patch-id", "--stable"], input=diff,
+        pid = subprocess.run(["git", "-C", repo, "patch-id", "--stable"], input=diff, encoding="utf-8", errors="replace",
                              capture_output=True, text=True).stdout.split()
         pid = pid[0] if pid else sha
         when = committed(repo, sha)
@@ -188,6 +189,12 @@ def fix_cutoff(repo, keys, commits, window=48 * 3600):
     }
 
 
+def has_parent(repo, sha):
+    """False for a root, and for the boundary of a shallow clone (source.py fetches with
+    depth 2), whose diff would be the whole tree."""
+    return len(git(repo, "rev-list", "--parents", "-n", "1", sha).split()) > 1
+
+
 def committed(repo, sha):
     return int(git(repo, "show", "-s", "--format=%ct", sha).strip() or 0)
 
@@ -203,11 +210,11 @@ def find_commits(repo, keys, commits, until=None):
         found = [sha for sha in found if committed(repo, sha) <= limit]
     by_patch = collections.OrderedDict()
     for sha in found:
-        if not sha:
+        if not sha or not has_parent(repo, sha):
             continue
         diff = git(repo, "show", "--format=", sha)
         pid = subprocess.run(
-            ["git", "-C", repo, "patch-id", "--stable"], input=diff, capture_output=True, text=True
+            ["git", "-C", repo, "patch-id", "--stable"], input=diff, capture_output=True, text=True, encoding="utf-8", errors="replace"
         ).stdout.split()
         pid = pid[0] if pid else sha
         by_patch.setdefault(pid, []).append(sha)

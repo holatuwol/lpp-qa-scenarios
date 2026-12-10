@@ -52,13 +52,20 @@ FLAG_RE = re.compile(r"\b(revert|regression|broke|breaks|broken|follow[- ]?up|NP
 
 
 def git(repo, *args):
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True).stdout
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace").stdout
+
+
+def has_parent(repo, sha):
+    """False for a root, and for the boundary of a shallow clone (source.py fetches with
+    depth 2), whose diff would be the whole tree."""
+    return len(git(repo, "rev-list", "--parents", "-n", "1", sha).split()) > 1
 
 
 def patch_id(repo, sha):
     diff = git(repo, "show", "--format=", sha)
     out = subprocess.run(["git", "-C", repo, "patch-id", "--stable"], input=diff,
-                         capture_output=True, text=True).stdout.split()
+                         capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.split()
     return out[0] if out else sha
 
 
@@ -198,6 +205,8 @@ def follow_ups(repo, record, fix, days):
     seen, rows = set(), []
 
     def add(sha, why):
+        if not has_parent(repo, sha):
+            return
         pid = patch_id(repo, sha)
         if pid in fix_patches or pid in seen:
             return
