@@ -3,14 +3,19 @@
 cutoff, so the predictions can be scored against it.
 
 Usage:
-    hindsight.py freeze DIR --cutoff ISO --at SHA
+    hindsight.py freeze DIR --cutoff ISO --at SHA [--append]
     hindsight.py reveal DIR [--repo .] [--scenarios qa/scenarios] [--days 365] [--out DIR/HINDSIGHT.md]
 
 freeze  writes DIR/PREDICTIONS.json: the cutoff, the revision the source was read at,
         a sha256 of every scenario script and part, and each script's Kind, Scenario and
-        Hypothesis. From then on the scripts are the predictions. Refuses to overwrite an
-        existing freeze (delete it by hand to start again, and say so in the report).
-reveal  needs the freeze. It prints and writes:
+        Hypothesis, as batch 1. From then on the scripts are the predictions. Refuses to
+        overwrite an existing freeze (delete it by hand to start again, and say so in
+        the report).
+        --append freezes the scripts written since (a --more run) as the next batch. It
+        refuses once anything was revealed, when the cutoff or revision differ, and when
+        a frozen script changed: those would not be blind predictions.
+reveal  needs the freeze, and records in PREDICTIONS.json that the reveal happened, so no
+        later batch can be frozen. It prints and writes:
         - scripts added, edited or removed since the freeze (these are not predictions);
         - what the blind extract left out of the ticket: links, later comments, later
           pull requests;
@@ -73,37 +78,70 @@ def digest(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def describe(folder, name, batch):
+    path = os.path.join(folder, name)
+    fields, _ = summarize.parse_header(open(path, encoding="utf-8", errors="replace").read())
+    return {
+        "sha256": digest(path),
+        "batch": batch,
+        "kind": fields.get("Kind", ""),
+        "scenario": fields.get("Scenario", ""),
+        "hypothesis": fields.get("Hypothesis", ""),
+    }
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
 def freeze(args):
     folder = args.dir
     target = os.path.join(folder, FROZEN)
-    if os.path.exists(target):
-        print(f"{target} exists: the predictions are already frozen", file=sys.stderr)
-        return 1
     names = scripts_of(folder)
     if not names:
         print(f"no scenario scripts in {folder}", file=sys.stderr)
         return 1
-    predictions = {}
-    for name in names:
-        path = os.path.join(folder, name)
-        fields, _ = summarize.parse_header(open(path, encoding="utf-8", errors="replace").read())
-        predictions[name] = {
-            "sha256": digest(path),
-            "kind": fields.get("Kind", ""),
-            "scenario": fields.get("Scenario", ""),
-            "hypothesis": fields.get("Hypothesis", ""),
-        }
-    record = {
-        "key": os.path.basename(os.path.abspath(folder)),
-        "frozen_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-        "cutoff": args.cutoff,
-        "at": args.at,
-        "scripts": predictions,
-    }
+    if os.path.exists(target) and not args.append:
+        print(f"{target} exists: the predictions are already frozen (use --append for a --more batch)",
+              file=sys.stderr)
+        return 1
+    if args.append:
+        if not os.path.exists(target):
+            print(f"no {target} to append to: freeze without --append first", file=sys.stderr)
+            return 1
+        record = json.load(open(target, encoding="utf-8"))
+        problems = []
+        if record.get("revealed_at"):
+            problems.append(f"the later history was revealed at {record['revealed_at']}: "
+                            "new scripts are hindsight, not predictions")
+        if (record.get("cutoff"), record.get("at")) != (args.cutoff, args.at):
+            problems.append(f"cutoff and revision differ from the freeze "
+                            f"({record.get('cutoff')} at {record.get('at')})")
+        for name, p in record["scripts"].items():
+            if name not in names:
+                problems.append(f"frozen script removed: {name}")
+            elif digest(os.path.join(folder, name)) != p["sha256"]:
+                problems.append(f"frozen script edited: {name}")
+        if problems:
+            print("cannot append:\n  " + "\n  ".join(problems), file=sys.stderr)
+            return 1
+        batch = max((b["batch"] for b in record.get("batches", [])), default=1) + 1
+        new = [n for n in names if n not in record["scripts"]]
+        if not new:
+            print("no new scripts since the last freeze", file=sys.stderr)
+            return 1
+    else:
+        record = {"key": os.path.basename(os.path.abspath(folder)), "frozen_at": now(),
+                  "cutoff": args.cutoff, "at": args.at, "scripts": {}, "batches": []}
+        batch, new = 1, names
+    for name in new:
+        record["scripts"][name] = describe(folder, name, batch)
+    record.setdefault("batches", []).append({"batch": batch, "frozen_at": now(), "scripts": new})
     with open(target, "w", encoding="utf-8") as f:
         json.dump(record, f, indent=2)
-    kinds = collections.Counter(p["kind"].split()[0] if p["kind"] else "part" for p in predictions.values())
-    print(f"@@FROZEN {target} " + " ".join(f"{k}={n}" for k, n in sorted(kinds.items())))
+    kinds = collections.Counter(
+        record["scripts"][n]["kind"].split()[0] if record["scripts"][n]["kind"] else "part" for n in new)
+    print(f"@@FROZEN {target} batch={batch} " + " ".join(f"{k}={n}" for k, n in sorted(kinds.items())))
     return 0
 
 
@@ -191,16 +229,23 @@ def reveal(args):
         print(f"no {FROZEN} in {folder}: freeze the predictions before revealing anything", file=sys.stderr)
         return 1
     record = json.load(open(frozen_path, encoding="utf-8"))
+    if not record.get("revealed_at"):
+        record["revealed_at"] = now()
+        with open(frozen_path, "w", encoding="utf-8") as f:
+            json.dump(record, f, indent=2)
     cutoff = extract_tickets.parse_when(record["cutoff"])
+    batches = record.get("batches") or [{"batch": 1, "frozen_at": record["frozen_at"]}]
     md = [f"# {record['key']}: Hindsight", "",
-          f"Predictions frozen {record['frozen_at']}, blind to everything after {record['cutoff']} "
+          f"Predictions frozen in {len(batches)} batch(es) ("
+          + ", ".join(f"{b['batch']}: {b['frozen_at']}" for b in batches)
+          + f"), revealed {record['revealed_at']}, blind to everything after {record['cutoff']} "
           f"(source read at `{(record.get('at') or '?')[:13]}`).", ""]
 
     md += ["## Changes Since the Freeze", ""]
-    now = {n: digest(os.path.join(folder, n)) for n in scripts_of(folder)}
-    changed = [f"- edited: `{n}`" for n, p in record["scripts"].items() if n in now and now[n] != p["sha256"]]
-    changed += [f"- removed: `{n}`" for n in record["scripts"] if n not in now]
-    changed += [f"- added: `{n}` (written with hindsight: not a prediction)" for n in now if n not in record["scripts"]]
+    current = {n: digest(os.path.join(folder, n)) for n in scripts_of(folder)}
+    changed = [f"- edited: `{n}`" for n, p in record["scripts"].items() if n in current and current[n] != p["sha256"]]
+    changed += [f"- removed: `{n}`" for n in record["scripts"] if n not in current]
+    changed += [f"- added: `{n}` (written with hindsight: not a prediction)" for n in current if n not in record["scripts"]]
     md += (changed or ["(none: every script is exactly as frozen)"]) + [""]
 
     md += ["## Withheld From the Ticket", ""]
@@ -228,11 +273,12 @@ def reveal(args):
         if not groups:
             md += ["(no later commits found)", ""]
 
-    md += ["## Frozen Predictions", "", "| Script | Kind | Hypothesis |", "|---|---|---|"]
-    for name, p in record["scripts"].items():
+    md += ["## Frozen Predictions", "", "| Script | Batch | Kind | Hypothesis |", "|---|---|---|---|"]
+    for name, p in sorted(record["scripts"].items(), key=lambda i: (i[1].get("batch", 1), summarize.natural(i[0]))):
         if ".part." in name:
             continue
-        md.append(f"| {name} | {p['kind']} | {(p['hypothesis'] or p['scenario']).replace('|', '/')} |")
+        md.append(f"| {name} | {p.get('batch', 1)} | {p['kind']} | "
+                  f"{(p['hypothesis'] or p['scenario']).replace('|', '/')} |")
     text = "\n".join(md).rstrip() + "\n"
     out = args.out or os.path.join(folder, "HINDSIGHT.md")
     with open(out, "w", encoding="utf-8") as f:
@@ -249,6 +295,7 @@ def main():
     f.add_argument("dir")
     f.add_argument("--cutoff", required=True)
     f.add_argument("--at", required=True)
+    f.add_argument("--append", action="store_true", help="freeze scripts added by a --more run as the next batch")
     r = sub.add_parser("reveal")
     r.add_argument("dir")
     r.add_argument("--repo", default=".")

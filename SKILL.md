@@ -18,7 +18,8 @@ The skill is meant to be rerun: in the same repository after new tickets arrive,
 Everything is optional. Read them from the user's request.
 
 - Ticket keys (`LPP-12345 LPP-67890`): process only these. Keys with no file in `qa/scenarios/` are downloaded first, through the user's browser (step 1).
-- `--force`: regenerate tickets that already have an up-to-date report.
+- `--force`: regenerate tickets that already have an up-to-date report, from scratch.
+- `--more`: add scripts to tickets that already have them, keeping every existing script (see "Adding Scripts"). `--related N` and `--regression N` then count the scripts to add (default 20 each). Combine with ticket keys to choose the tickets; without keys, every ticket with a `REPORT.md`.
 - `--no-run`: write scripts only; do not contact a portal.
 - `--channels groovy,rest,browser`: restrict the channels (default: all that `probe_portal.py` reports as working).
 - `--url`, `--user`, `--password`: the portal to run against. Defaults: `LIFERAY_URL`, `LIFERAY_USER`, `LIFERAY_PASSWORD`, then `http://localhost:8080`, `test@liferay.com`, `test`.
@@ -147,7 +148,7 @@ It starts Caddy (a local `caddy` binary, otherwise the `caddy:2` Docker image) o
 
 The extract script prints one line per ticket: `KEY  source-sha  path/to/ticket.md  summary`. Work from `ticket.md`, not the JSON: it holds the summary, components, affected versions, links, steps to reproduce, current and expected behavior, the environments it was reproduced on, the fix PRs, and the human comments.
 
-**Choosing what to process.** Skip a ticket when its `REPORT.md` exists, the `source_sha` in its front matter equals the sha just printed, and its `mode` and `cutoff` equal this run's, unless the user named the ticket or passed `--force`. A ticket last run in `hindsight` mode is never reused for a blind run: its scripts were written with hindsight. Move its folder aside (ask first) or write the blind run's scripts in a fresh folder. Tell the user which tickets you skipped.
+**Choosing what to process.** With `--more`, process the named tickets (or every ticket with a `REPORT.md`) as described in "Adding Scripts", and nothing else. Otherwise, skip a ticket when its `REPORT.md` exists, the `source_sha` in its front matter equals the sha just printed, and its `mode` and `cutoff` equal this run's, unless the user named the ticket or passed `--force`. A ticket last run in `hindsight` mode is never reused for a blind run: its scripts were written with hindsight. Move its folder aside (ask first) or write the blind run's scripts in a fresh folder. Tell the user which tickets you skipped.
 
 When more than one ticket needs work, give each ticket's steps 3–6 to its own subagent (`general-purpose`); at the default counts a ticket has up to 41 scripts, so when `--related` plus `--regression` exceeds 20, split one ticket's scripts across subagents by kind (related, regression), each given the ranked list of hypotheses or risk pairs it owns, so that no two write the same scenario. Give it the ticket path, the mode, the source location and portal version from step 1, in `blind` and `scored` mode the "Blind Rules" word for word with the cutoff and `at` from `CUTOFF.json`, the probe output (`qa/journeys/ENV.json`), the paths to `channels.md`, `groovy-patterns.md` and the three templates in `assets/`, and the rules in "Writing Scripts", and have it write the scripts only. You run every script yourself, one at a time (step 7), because scripts can change portal-wide settings and must not overlap.
 
@@ -272,8 +273,8 @@ Do this after the scripts have run (step 7, and step 8 when it ran), once every 
    ```
 
    It writes `HINDSIGHT.md`: scripts changed since the freeze (not predictions), what the blind extract withheld (links, later comments), and follow-up commits: new changes under the fix keys, and later commits to the files the fix changed, grouped by ticket key. ⚑ marks revert or regression wording. Read each group (`git show`, and its ticket when the user can fetch it) and classify it: **regression** (repairs something the fix broke), **incomplete fix** (the reported bug or a sibling still happened), or **unrelated**. Linked tickets filed after the fix are classified the same way.
-3. **Score** in `REPORT.md` under `## Prediction Score`: for each regression and incomplete fix, the frozen script that predicted it (its hypothesis names the same behavior through the same path) as **hit**, one that names the right path but the wrong behavior as **partial**, or **miss**; and for each frozen related or regression script that came back `REPRODUCED`, `STILL_OPEN` or `REGRESSION`, whether the later history confirms it. Give the totals (hits, partials, misses, confirmed and unconfirmed alarms). A miss is the most useful result: say which source of hypotheses (step 5 or 6) would have found it, so the skill can improve.
-4. A script written after the reveal is hindsight: name it `hindsight-NN-<slug>.<ext>`, mark it as such in its header and the report, and never count it in the score. When a portal with the fix but without a follow-up exists (the hotfix that shipped the fix alone), offer to run the frozen scripts against it: a frozen script that fails there and passes after the follow-up is the strongest hit.
+3. **Score** in `REPORT.md` under `## Prediction Score`, per batch and in total (a `--more` run freezes another batch; a lead first hit by batch 2 tells you what batch 1's sources missed): for each regression and incomplete fix, the frozen script that predicted it (its hypothesis names the same behavior through the same path) as **hit**, one that names the right path but the wrong behavior as **partial**, or **miss**; and for each frozen related or regression script that came back `REPRODUCED`, `STILL_OPEN` or `REGRESSION`, whether the later history confirms it. Give the totals (hits, partials, misses, confirmed and unconfirmed alarms). A miss is the most useful result: say which source of hypotheses (step 5 or 6) would have found it, so the skill can improve.
+4. A script written after the reveal is hindsight. It keeps the usual `related-`/`regression-` name; `PREDICTIONS.json` does not list it, so `SCENARIOS.md` and `HINDSIGHT.md` mark it as hindsight. Start its `Hypothesis` with "Hindsight:", say so in the report, and never count it in the score. When a portal with the fix but without a follow-up exists (the hotfix that shipped the fix alone), offer to run the frozen scripts against it: a frozen script that fails there and passes after the follow-up is the strongest hit.
 
 ### 9. Report
 
@@ -336,6 +337,30 @@ It writes `qa/journeys/<KEY>/SCENARIOS.md` (for each script: scenario, hypothesi
 Then rebuild `qa/journeys/SUMMARY.md` from all the `REPORT.md` files: one row per script, with the ticket, script, verdict and a one-line note. Put at the top, in this order: `REGRESSION` outcomes and new side signals from comparisons, then `REPRODUCED` and `STILL_OPEN` related scripts (candidate new bugs).
 
 Finish by telling the user, in a few lines: the URL to browse the results (`serve.py --status --root qa/journeys`, or the one from step 2), the mode and each ticket's cutoff, the prediction score per ticket in `scored` mode (hits, partials, misses), the portal version and hotfixes tested (from `system_admin`), how many tickets were processed and skipped, what is being tested (per ticket, one line each for the reproduction, related and regression scenarios, taken from `SCENARIOS.md`, with a pointer to the file), the verdict counts, every regression found and every related script that came back `REPRODUCED` or `STILL_OPEN` (with its hypothesis), whether the fix was compared (and if not, what is needed for the other half), what test data was kept and which settings were left changed (with the `cleanup.py` command), and anything blocked (portal down, console disabled, APIs not checked against source, fix not deployed).
+
+## Adding Scripts (`--more`)
+
+Use this when a ticket already has scripts and the user wants more of them: other hypotheses, other paths, or a larger total than the first run wrote. The existing scripts, their results and their data stay as they are.
+
+1. **Orient as usual** (step 1), but keep the ticket's mode and cutoff from its `REPORT.md` front matter: do not ask again. Do not rerun `extract_tickets.py` or `analyze_fix.py` unless the ticket export changed; when it did, tell the user that the old scripts were written from the earlier export.
+2. **See what exists:**
+
+   ```bash
+   python3 -I SKILL_DIR/scripts/summarize.py --existing qa/journeys/<KEY>
+   ```
+
+   It prints the next free number per kind (`NEXT related 21`), whether the scripts were frozen and revealed (`FROZEN batches 1 revealed no`), and one `SCRIPT` line per script with its kind, batch and hypothesis.
+3. **Decide whether the new scripts can be predictions.** In `scored` mode they can only while nothing has been revealed (`revealed no`): then work under the "Blind Rules" again, and freeze them as the next batch in step 6 below. Once `revealed yes`, or in `hindsight` mode, they are hindsight (step 8a.4): say so to the user before writing them. In `blind` mode with no freeze, they are blind predictions like the first ones.
+4. **Write the new scripts** (steps 5 and 6) up to `--related` and `--regression` more, numbered from `NEXT`. Draw first on `## Hypotheses Not Scripted` and `## Regression Risks Not Scripted` in `REPORT.md`, then on the sources that the first run used least. A new script must test a hypothesis or risk pair that no `SCRIPT` line covers: compare with each one, not just the names. When fewer new ones survive, write fewer. Subagents get the `--existing` output so they do not repeat each other or the old scripts.
+5. **Run only the new scripts** (step 7), one at a time, giving `run.py` their paths, with the same `--cleanup`, and with each `--label` the ticket was run under before (step 8), so that `compare.py` covers them. Fix script bugs in the new scripts only. Never edit an old script in a `--more` run: in `scored` mode that would break the freeze.
+6. **Freeze the batch** (`scored` mode, nothing revealed yet):
+
+   ```bash
+   python3 -I SKILL_DIR/scripts/hindsight.py freeze qa/journeys/<KEY> --cutoff <cutoff> --at <at> --append
+   ```
+
+   It refuses when anything was revealed, when the cutoff or revision differ, or when a frozen script changed. Then reveal and score as in step 8a, when the user wants the score now.
+7. **Update the report** (step 9): add the new scripts to `## Results`, move the hypotheses and risk pairs now scripted out of the "Not Scripted" lists, rerun `summarize.py`, and rebuild `SUMMARY.md`. Tell the user how many scripts were added per kind, from which sources, and their verdicts.
 
 ## Stopping the Results Server
 
