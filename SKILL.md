@@ -59,6 +59,7 @@ Hand subagents these rules word for word, with the `at` revision and the cutoff.
 ```
 qa/journeys/
   ENV.json                      probe_portal.py output for the last run, including system_admin (generated)
+  README.md                     how to resume, rerun and extend this work (copied from assets/README.md)
   SUMMARY.md                    one row per script, across all tickets
   SCENARIOS.md                  every scenario under test, across all tickets (generated)
   <KEY>/
@@ -137,6 +138,14 @@ python3 -I SKILL_DIR/scripts/extract_tickets.py --scenarios qa/scenarios --out q
 ```
 
 `CUTOFF.json` holds `cutoff` (when the fix landed), `at` (the commit that holds every fix commit: read the source there) and the fix commits. It names no later commit. With `--cutoff` from the user, still take `at` from it, and pass the user's date to `extract_tickets.py`. The blind `ticket.md` leaves out later comments and pull requests, the resolution, and every link but the fix; fields without dates (description, steps) are shown as they are now.
+
+Then copy the guide for people who resume this work in a later session, replacing any older copy:
+
+```bash
+cp SKILL_DIR/assets/README.md qa/journeys/README.md
+```
+
+Do this on every run, including `--more` and reruns. Never edit the copy: change `SKILL_DIR/assets/README.md` when the workflow changes.
 
 Then, unless the user passed `--no-serve`, serve the output so it can be browsed while you work:
 
