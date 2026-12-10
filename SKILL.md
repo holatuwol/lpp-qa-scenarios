@@ -1,6 +1,6 @@
 ---
 name: lpp-qa-scenarios
-description: Turn the customer tickets in a repository's qa/scenarios/*.json (raw Jira exports) into scripts that reproduce each ticket against a running local Liferay portal (Groovy through the script console, headless REST / JSON-WS calls from Python, and Playwright browser checks from Node, mixed as the ticket needs), plus scripts that probe related, unreported variants of the same bug (found by sweeping the source for the pattern the fix changed) and regression scripts for the code paths the fix reaches; run them, compare runs with and without the fix, and write per-ticket reports. Use when the user asks to reproduce qa/scenarios tickets, generate repro scripts (Groovy or otherwise), check a ticket, fix or hotfix against the local portal, look for regressions or related bugs from a fix, or rerun the scenario reproduction in a repository.
+description: Turn the customer tickets in a repository's qa/scenarios/*.json (raw Jira exports) into scripts that reproduce each ticket against a running local Liferay portal (Groovy through the script console, headless REST / JSON-WS calls from Python, and Playwright browser checks from Node, mixed as the ticket needs), plus scripts that probe related, unreported variants of the same bug (found by sweeping the source for the pattern the fix changed) and regression scripts for the code paths the fix reaches; run them, compare runs with and without the fix, and write per-ticket reports. Use when the user asks to reproduce qa/scenarios tickets, generate repro scripts (Groovy or otherwise), check a ticket, fix or hotfix against the local portal, look for regressions or related bugs from a fix, or rerun the scenario reproduction in a repository, including rerunning existing scripts on a new portal version or hotfix.
 ---
 
 # Ticket Reproduction Against a Local Portal
@@ -78,7 +78,7 @@ qa/journeys/
     *.portal-log.txt            ERROR/WARN entries logged during the run (generated)
     *.fetch/, *.artifacts/      pages saved by @@FETCH, screenshots and HTML (generated)
     runs/<label>/               labelled runs (before, after) for compare.py (generated)
-    COMPARE.md                  compare.py output (generated)
+    COMPARE.md                  compare.py output (generated); COMPARE-<label>.md for version reruns
 ```
 
 ## Workflow
@@ -232,7 +232,7 @@ Skip this step with `--no-run`.
    python3 -I SKILL_DIR/scripts/run.py --url "$URL" qa/journeys/<KEY>      # reproduce.*, related-*, regression-*, in order
    ```
 
-   Add `--label before` (the portal lacks the fix) or `--label after` (it has it) whenever the ticket names a fix, so that step 8 can compare the runs, and `--repeat N` when requested or when the ticket calls reproduction inconsistent. A labelled run also records the portal version and its installed hotfixes as System Administration shows them (`system_admin` in `runs/<label>/ENV.json`), and fingerprints of the running bytes of every class and JSP that `FIX.json` lists.
+   Add `--label before` (the portal lacks the fix) or `--label after` (it has it) whenever the ticket names a fix, so that step 8 can compare the runs (`@@LABEL_MISMATCH` means the label was first recorded on another version or hotfix: stop and use a new label, see "Re-running on Another Version"), and `--repeat N` when requested or when the ticket calls reproduction inconsistent. A labelled run also records the portal version and its installed hotfixes as System Administration shows them (`system_admin` in `runs/<label>/ENV.json`), and fingerprints of the running bytes of every class and JSP that `FIX.json` lists.
 
    The runner prints the script's output and ends each script with `@@LOG <n>` (ERROR/WARN entries the portal logged meanwhile) and `@@VERDICT <script> <VERDICT>`. Exit codes: `0` ran, `1` a script raised an error or printed no verdict, `2` the portal is unreachable or sign-in failed, `3` the script console is disabled, `4` the browser could not start. On `2` or `3`, stop running, tell the user what to fix (start the portal, check the credentials, or enable Script Management), and still finish the reports with the verdicts marked `NOT_RUN`. On `4`, run `setup_browser.py`, then rerun; mark browser scripts `NOT_RUN` if it stays broken.
 4. When the result is a script bug (Groovy `unable to resolve class`, `No signature of method`, `MissingPropertyException`; REST `404` on the endpoint itself or `400` on the request shape; a browser `TimeoutError` waiting for a selector), fix the script and rerun it: check the signature in source, the path in the portal's OpenAPI, or the selector in a saved screenshot or HTML. Stop after three attempts and report `ERROR` with the last message.
@@ -361,6 +361,22 @@ Use this when a ticket already has scripts and the user wants more of them: othe
 
    It refuses when anything was revealed, when the cutoff or revision differ, or when a frozen script changed. Then reveal and score as in step 8a, when the user wants the score now.
 7. **Update the report** (step 9): add the new scripts to `## Results`, move the hypotheses and risk pairs now scripted out of the "Not Scripted" lists, rerun `summarize.py`, and rebuild `SUMMARY.md`. Tell the user how many scripts were added per kind, from which sources, and their verdicts.
+
+## Re-running on Another Version
+
+Use this when the user asks to run existing scripts again on another portal: a new quarterly release, an update, another hotfix, or the same portal after a change. The scripts stay as they are; only the portal differs.
+
+1. **Copy the README** and **probe the portal** (step 1). Its `label` names the version and hotfixes as System Administration shows them (`2025.q1.14-hotfix-661`). Ask the user which earlier label to compare with when it is not obvious: list the labels under each ticket's `runs/` with the version and hotfixes in their `ENV.json`.
+2. **Do not regenerate or edit scripts.** A script that fails with a script error on the new version (an API that changed) is a finding about the version: report it as `ERROR` with the message, then offer to adapt a copy of it. An adapted script is a new script (`--more`), so the old results stay comparable.
+3. **Run** every script of the ticket (step 7) with `--label <label from the probe>`, the same `--cleanup` as before, and `--repeat` when earlier runs were `FLAKY`. When the label already exists for this ticket, the run would mix versions: check `ENV.json` in that label, and add a suffix (`-2`) when the user wants a fresh run on the same version.
+4. **Compare** with the chosen earlier label:
+
+   ```bash
+   python3 -I SKILL_DIR/scripts/compare.py --before <earlier label> --after <new label> [--versions] --out qa/journeys/<KEY>/COMPARE-<new label>.md qa/journeys/<KEY>
+   ```
+
+   Pass `--versions` when both portals should have the fix (an upgrade, or a newer hotfix that includes it): then `reproduce` reads `STILL_FIXED` or `REGRESSION` (broken again). Without it, the earlier label is the portal without the fix (step 8). Whether a portal has the fix is in its `ENV.json`: the hotfixes, and the fingerprints of the changed code.
+5. **Report:** add a `## Version Runs` section to `REPORT.md` with one row per label (version, hotfixes, date, verdict counts) and what changed between them, and rebuild `SUMMARY.md`. Do not touch `## Prediction Score`: a new version is not a new prediction. A regression found only on a later version still counts as a hit for a frozen script that predicted it; note it there with the version.
 
 ## Stopping the Results Server
 

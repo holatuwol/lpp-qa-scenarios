@@ -16,6 +16,7 @@ Standard library only.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -31,6 +32,16 @@ def git(source, *args):
         ).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ""
+
+
+def suggested_label(system_admin):
+    """A run label naming the version and hotfixes, e.g. 2025.q1.14-hotfix-661."""
+    release = system_admin.get("releaseInfo") or ""
+    m = (re.search(r"\b(\d{4}\.Q\d+\.\d+)", release, re.I)
+         or re.search(r"\b(7\.\d+\.\d+(?:\.\d+)?(?:\s*(?:GA|U)\d+)?)", release))
+    version = re.sub(r"\s+", "", m.group(1)).lower() if m else "unknown"
+    patches = [re.sub(r"[^a-z0-9.-]+", "-", p.lower()) for p in system_admin.get("patches") or []]
+    return "-".join([version] + patches) if patches else version
 
 
 def main():
@@ -65,6 +76,7 @@ def main():
     # What Control Panel > System Administration shows: the version and hotfixes to
     # quote in reports. Read from the page, so it is recorded without the console too.
     report["system_admin"] = portal.server_admin_info()
+    report["label"] = suggested_label(report["system_admin"])
 
     status, body = portal.rest("GET", "/o/headless-admin-user/v1.0/my-user-account")
     report["channels"]["headless"] = status == 200

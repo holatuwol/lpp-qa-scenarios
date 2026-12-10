@@ -165,6 +165,15 @@ def record_env(portal, script_dir, label_dir):
     """Write ENV.json for a labelled run: portal facts, and fingerprints of the code FIX.json lists."""
     env_file = os.path.join(label_dir, "ENV.json")
     if os.path.exists(env_file):
+        # A label names one portal version: warn when it is reused on another one.
+        with open(env_file, encoding="utf-8") as f:
+            old = (json.load(f).get("system_admin") or {})
+        now = portal.server_admin_info()
+        if "releaseInfo" in old and "releaseInfo" in now and (
+                (old["releaseInfo"], old.get("patches")) != (now["releaseInfo"], now.get("patches"))):
+            print(f"@@LABEL_MISMATCH {os.path.basename(label_dir)} was recorded on "
+                  f"{old['releaseInfo']} {old.get('patches') or []}, this portal is "
+                  f"{now['releaseInfo']} {now.get('patches') or []}: use a new label")
         return
     env = {"url": portal.url}
     try:

@@ -3,7 +3,11 @@
 ("before") and with it ("after").
 
 Usage:
-    compare.py --before LABEL --after LABEL [--out FILE.md] DIR [DIR ...]
+    compare.py --before LABEL --after LABEL [--versions] [--out FILE.md] DIR [DIR ...]
+
+--versions compares two portals that should both have the fix: an older and a newer
+version or hotfix. Then reproduce.* is STILL_FIXED, REGRESSION (fixed before, broken
+again), FIXED or NOT_FIXED; the other kinds read as below.
 
 DIR is a ticket folder holding runs/<label>/. For every script recorded under
 both labels, prints a row with the verdicts and an outcome:
@@ -57,13 +61,17 @@ def summary(runs):
     return verdicts.pop() if verdicts else "MISSING"
 
 
-def outcome(script, before, after):
+def outcome(script, before, after, versions=False):
     if "FLAKY" in (before, after):
         return "FLAKY"
     if not {before, after} <= {GOOD, BAD, "MANUAL_CHECK"}:
         return "ERROR"
     if "MANUAL_CHECK" in (before, after):
         return "MANUAL_CHECK"
+    if script.startswith("reproduce.") and versions:
+        if before == GOOD:
+            return "STILL_FIXED" if after == GOOD else "REGRESSION"
+        return "FIXED" if after == GOOD else "NOT_FIXED"
     if script.startswith("reproduce."):
         if before == GOOD:
             return "NO_BASELINE"
@@ -113,11 +121,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--before", required=True)
     parser.add_argument("--after", required=True)
+    parser.add_argument("--versions", action="store_true",
+                        help="both portals should have the fix: an older and a newer version or hotfix")
     parser.add_argument("--out")
     parser.add_argument("dirs", nargs="+")
     args = parser.parse_args()
 
-    md = [f"# Fix Comparison: `{args.before}` → `{args.after}`", ""]
+    title = "Version Comparison" if args.versions else "Fix Comparison"
+    md = [f"# {title}: `{args.before}` → `{args.after}`", ""]
     alarm = False
     for dir_ in args.dirs:
         b_env, b_scripts = load(dir_, args.before)
@@ -146,7 +157,7 @@ def main():
                 continue
             b_runs, a_runs = b_scripts[script], a_scripts[script]
             b, a = summary(b_runs), summary(a_runs)
-            result = outcome(script, b, a)
+            result = outcome(script, b, a, args.versions)
             if result == "REGRESSION":
                 alarm = True
             md.append(f"| {script} | {b} | {a} | **{result}** |" if result in ("REGRESSION", "NOT_FIXED", "STILL_OPEN", "NO_BASELINE", "FLAKY", "MANUAL_CHECK") else f"| {script} | {b} | {a} | {result} |")
