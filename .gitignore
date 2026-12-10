@@ -1,0 +1,3 @@
+# Generated: setup_browser.py copies playwright-core here from the yarn/npm cache.
+node_modules/
+__pycache__/
