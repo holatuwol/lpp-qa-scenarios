@@ -20,7 +20,7 @@ Everything is optional. Read them from the user's request.
 - Ticket keys (`LPP-12345 LPP-67890`): process only these. Keys with no file in `qa/scenarios/` are downloaded first, through the user's browser (step 1).
 - `--force`: regenerate the scripts of tickets that already have them, from scratch, instead of only running them.
 - `--more`: add scripts to tickets that already have them, keeping every existing script (see "Adding Scripts"). `--related N` and `--regression N` then count the scripts to add (default 20 each). Combine with ticket keys to choose the tickets; without keys, every ticket that has scripts.
-- `--missed LATER --from ORIGINAL`: learn from a miss. `LATER` is an LPP raised after `ORIGINAL`'s fix shipped, which the skill should have derived from `ORIGINAL` and its fix. This diagnoses why the skill missed it, folds a general rule into this file, and checks that rule by a blind re-derivation (see "Learning From a Missed LPP"). Repeat `--missed` for several later tickets of one original. Nothing else runs.
+- `--missed LATER --from ORIGINAL`: learn from a miss. `LATER` is an LPP raised after `ORIGINAL`'s fix shipped, which the skill should have derived from `ORIGINAL` and its fix. `LATER` is downloaded into `qa/scenarios/` like any ticket, the pair is recorded in `qa/scenarios/MISSED.tsv`, and `LATER` gets its own journey as a normal ticket. Then the skill diagnoses why it missed `LATER`, folds a general rule into this file, and checks that rule by a blind re-derivation (see "Learning From a Missed LPP"). Repeat `--missed` for several later tickets of one original. Other tickets are left alone.
 - `--no-run`: write scripts only; do not contact a portal. Tickets that already have scripts are then left alone.
 - `--channels groovy,rest,browser`: restrict the channels (default: all that `probe_portal.py` reports as working).
 - `--source DIR`: the Liferay source checkout to read (step 1.4); recorded for later runs.
@@ -42,9 +42,11 @@ A plain run goes over **every ticket** in `qa/scenarios/` (or only the keys name
 - **No scripts yet** (no `reproduce.*`, `related-*` or `regression-*` file): **generate and run.** Steps 2–7, then 8 and 9.
 - **Scripts present:** **run them, all of them, unchanged.** Do not extract the ticket again, analyze the fix again or write scripts; go to step 7 as described in "Running Existing Scripts", which also compares with the earlier runs, then step 9.
 
-Every ticket's scripts run on every plain run, so the latest results always match the portal that is up. Only these change the default: `--force` (regenerate, then run), `--more` (add scripts, run only those), `--missed` (learn from a missed LPP, nothing else), `--no-run` (generate only; tickets with scripts are skipped), and ticket keys (limit the run to them).
+Every ticket's scripts run on every plain run, so the latest results always match the portal that is up. Only these change the default: `--force` (regenerate, then run), `--more` (add scripts, run only those), `--missed` (add a missed LPP and learn from it; other tickets are left alone), `--no-run` (generate only; tickets with scripts are skipped), and ticket keys (limit the run to them).
 
-Before you start, tell the user which tickets will be generated and which will only be run. When a ticket with scripts has a changed export (`extract_tickets.py --dry-run` prints a sha that differs from `source_sha` in its `REPORT.md`), still only run it, and tell the user they can pass `--force` to regenerate it from the new export. A folder with scripts but no `REPORT.md` (an interrupted run) is run like any other, then gets its report in step 9.
+A ticket listed in `qa/scenarios/MISSED.tsv` is a normal ticket as well: it is generated or run like the others. When its post-mortem has not been done yet (no `qa/journeys/<from>/missed/<KEY>/MISS.md`), it follows in the same run, after the ticket's own journey ("Learning From a Missed LPP"). Adding a line to `MISSED.tsv` by hand therefore works like `--missed`.
+
+Before you start, tell the user which tickets will be generated, which will only be run, and which missed LPPs will get a post-mortem. When a ticket with scripts has a changed export (`extract_tickets.py --dry-run` prints a sha that differs from `source_sha` in its `REPORT.md`), still only run it, and tell the user they can pass `--force` to regenerate it from the new export. A folder with scripts but no `REPORT.md` (an interrupted run) is run like any other, then gets its report in step 9.
 
 ## Prediction Modes
 
@@ -61,7 +63,7 @@ The cutoff is the moment the fix landed (`analyze_fix.py --print-cutoff`), unles
 In `blind` and `scored` mode, until the freeze in step 8a, you and every subagent:
 
 - read the ticket only through the blind `ticket.md` (step 2). Never open `qa/scenarios/*.json`, `HINDSIGHT.md`, or another ticket's folder.
-- never open `SKILL_DIR/references/lessons.md` or any `missed/` folder: they name later tickets and what went wrong after fixes. The rules learned from them are already in this file.
+- never open `SKILL_DIR/references/lessons.md`, `qa/scenarios/MISSED.tsv` or any `missed/` folder: they name later tickets and what went wrong after fixes. The rules learned from them are already in this file.
 - fetch no linked ticket other than the fix ticket (step 1), and extract that one with the same `--cutoff`.
 - read source only as of the cutoff: `git show <at>:<path>`, `git grep -e <pattern> <at> -- <paths>`, and `git log <at>`. Never search the working tree, `git log --all`, `git branch --contains`, or anything dated after the cutoff; the checked-out branch may be later than the fix. To check an API signature against the version the portal runs, you may read that one file at the portal's tag, and nothing else there.
 - do not search the web, Jira, GitHub or Slack for the fix key, its files or its symptom. The only GitHub access allowed is `source.py fetch-fix` (its output is a count); `source.py history` is for the reveal.
@@ -72,6 +74,9 @@ Hand subagents these rules word for word, with the `at` revision and the cutoff.
 ## Output Layout
 
 ```
+qa/scenarios/
+  <KEY>.json                    the Jira exports: the input, missed LPPs included
+  MISSED.tsv                    missed<TAB>from<TAB>added: the earlier ticket each missed LPP was missed from
 qa/journeys/
   ENV.json                      probe_portal.py output for the last run, including system_admin (generated)
   SOURCE.json                   the Liferay source to read: path, tag, shallow or not (source.py clone/use)
@@ -96,8 +101,9 @@ qa/journeys/
     *.fetch/, *.artifacts/      pages saved by @@FETCH, screenshots and HTML (generated)
     runs/<label>/               labelled runs (before, after) for compare.py (generated)
     COMPARE.md                  compare.py output (generated); COMPARE-<label>.md for version reruns
-    missed/<LATER>/             a later LPP this ticket's scripts missed (--missed; never read while generating)
-      <LATER>.json, ticket.md   its export and readable extract
+    missed/<LATER>/             the post-mortem of a later LPP this ticket missed (never read while generating);
+                                LATER's own journey is qa/journeys/<LATER>/, like any ticket's
+      ticket.md                 LATER's full extract, for the post-mortem (its journey may have a blind one)
       FIX.md, FIX.json          analyze_fix.py output for its fix, when it has one (generated)
       MISS.md                   the post-mortem: relation, score, diagnosis, rule, validation
       validation/attempt-N/     the blind subagent's ticket.md, analysis and ranked hypothesis lists
@@ -420,48 +426,56 @@ Use this when a ticket already has scripts and the user wants more of them: othe
 
 ## Learning From a Missed LPP (`--missed`)
 
-Use this when a later LPP turned out to be something the skill should have found: a regression the fix caused, or a sibling the fix left open, that regular regression testing missed. The skill improves by turning each such miss into a general rule in this file, and by proving with a blind re-derivation that the rule finds it. This is a post-mortem, so it reads everything, including history after the fix. Only the validation in step 6 is blind.
+Use this when a later LPP turned out to be something the skill should have found: a regression the fix caused, or a sibling the fix left open, that regular regression testing missed. The skill improves by turning each such miss into a general rule in this file, and by proving with a blind re-derivation that the rule finds it. This is a post-mortem, so it reads everything, including history after the fix. Only `LATER`'s own journey (step 2) and the validation (step 8) are blind.
 
 `ORIGINAL` is the ticket the skill processed (or should have), and `LATER` is the missed LPP.
 
-1. **Get the tickets.** `ORIGINAL` needs a `qa/scenarios/ORIGINAL.json`. When it has no scripts yet, say that the score in step 3 will be against the method only, and offer to process it first in `scored` mode (the honest baseline). Fetch `LATER` as in step 1.1, but into its own folder, never into `qa/scenarios/` (a plain run would then process it as a ticket):
+1. **Get the tickets.** `ORIGINAL` needs a `qa/scenarios/ORIGINAL.json`. When it has no scripts yet, say that the score in step 5 will be against the method only, and offer to process it first in `scored` mode (the honest baseline). Download `LATER` into `qa/scenarios/` like any ticket (step 1.1), and record the pair in `qa/scenarios/MISSED.tsv`, unless it is there already (a line the user added). Create the file with its header line when it does not exist, and never change or remove lines in it: the user edits it.
 
    ```bash
    python3 -I SKILL_DIR/scripts/request_tickets.py urls --open LATER
-   python3 -I SKILL_DIR/scripts/request_tickets.py collect --scenarios qa/journeys/ORIGINAL/missed/LATER LATER
-   python3 -I SKILL_DIR/scripts/extract_tickets.py --scenarios qa/journeys/ORIGINAL/missed/LATER --out qa/journeys/ORIGINAL/missed LATER
+   python3 -I SKILL_DIR/scripts/request_tickets.py collect LATER
+   printf 'missed\tfrom\tadded\n' > qa/scenarios/MISSED.tsv        # only when the file does not exist
+   printf 'LATER\tORIGINAL\t%s\n' "$(date +%F)" >> qa/scenarios/MISSED.tsv
    ```
 
-   Find the Liferay source (step 1.4). When `LATER` names a fix, analyze it like any fix (step 3), into `missed/LATER/FIX.md` and `FIX.json`. Also fetch the fix ticket of either one when its description explains the root cause.
-2. **Relate it to the original fix.** Compare the two `FIX.json` files and diffs: does `LATER`'s fix change lines or methods that `ORIGINAL`'s fix introduced, revert part of it, or guard a caller in its blast radius? Does `LATER`'s path go through an entry point listed in `ORIGINAL`'s `FIX.md`? Did the behavior exist before `ORIGINAL`'s fix? (Check on a portal without the fix when one is at hand, or from the code at the fix's parent.) Classify it:
+2. **Give `LATER` its own journey first.** When `qa/journeys/LATER/` has no scripts, process `LATER` as a normal ticket (steps 2–9, in the mode chosen for the run), before anything below. This keeps its scripts free of what the post-mortem learns: they are written, and in `scored` mode frozen, before the rule exists. Its subagents get the Blind Rules as usual, which keep them out of `MISSED.tsv`, `missed/` folders and the catalog. When `LATER` already has scripts, leave them as they are.
+3. **Read `LATER` in full for the post-mortem.** The post-mortem uses hindsight, so extract `LATER` without a cutoff into its own folder, so as not to overwrite the ticket.md its journey was written from:
+
+   ```bash
+   python3 -I SKILL_DIR/scripts/extract_tickets.py --scenarios qa/scenarios --out qa/journeys/ORIGINAL/missed LATER
+   ```
+
+   Find the Liferay source (step 1.4). When `LATER` names a fix, analyze it like any fix (step 3), into `missed/LATER/FIX.md` and `FIX.json`, unless `LATER`'s journey already has a `FIX.json` from a hindsight run. Also fetch the fix ticket of either one when its description explains the root cause.
+4. **Relate it to the original fix.** Compare the two `FIX.json` files and diffs: does `LATER`'s fix change lines or methods that `ORIGINAL`'s fix introduced, revert part of it, or guard a caller in its blast radius? Does `LATER`'s path go through an entry point listed in `ORIGINAL`'s `FIX.md`? Did the behavior exist before `ORIGINAL`'s fix? (Check on a portal without the fix when one is at hand, or from the code at the fix's parent.) Classify it:
    - **regression**: `ORIGINAL`'s fix caused it.
    - **incomplete fix**: the same root cause, on a path or entity the fix did not cover.
    - **pre-existing in the fixed path**: it was there before, in the code the fix touched or reaches.
    - **unrelated**: no link to the fix's code or root cause. Stop here: record it in the catalog as `not derivable` with the reason, and change nothing else.
-3. **Score it against what exists.** Run `summarize.py --existing qa/journeys/ORIGINAL`, and read `REPORT.md`'s "Not Scripted" lists. For each script that comes close, decide **hit** (it names the same behavior through the same path), **partial** (right path, wrong behavior or condition) or **miss**. A script counts as a prediction only when `PREDICTIONS.json` lists it, or the report's mode is `blind`. Scripts written in `hindsight` mode, or after a reveal, show coverage, not prediction: say so. A hit whose script came back `NOT_REPRODUCED` where `LATER` shows the bug is still a miss, of type `check`. Run that script against a portal where `LATER` happens, when there is one, to see why.
-4. **Diagnose.** Name the one miss type that explains it, and be specific about the step:
+5. **Score it against what exists.** Run `summarize.py --existing qa/journeys/ORIGINAL`, and read `REPORT.md`'s "Not Scripted" lists. For each script that comes close, decide **hit** (it names the same behavior through the same path), **partial** (right path, wrong behavior or condition) or **miss**. A script counts as a prediction only when `PREDICTIONS.json` lists it, or the report's mode is `blind`. Scripts written in `hindsight` mode, or after a reveal, show coverage, not prediction: say so. A hit whose script came back `NOT_REPRODUCED` where `LATER` shows the bug is still a miss, of type `check`. Run that script against a portal where `LATER` happens, when there is one, to see why.
+6. **Diagnose.** Name the one miss type that explains it, and be specific about the step:
    - **ranking**: the hypothesis was written down (under "Not Scripted") but cut. What in the ranking undervalued it?
    - **check**: a script was there but did not observe the failure: wrong channel, missing condition, or a check too loose or on the wrong layer.
    - **source**: an existing source in step 5 or 6 would have produced it if applied fully. Which one, and why was it not applied?
    - **method gap**: no step asks the question that leads to it. What question would have?
    - **tooling**: `analyze_fix.py` (or another script) failed to surface the caller, entry point or sibling that leads to it.
    - **not derivable**: it depends on something that did not exist or was not knowable at the cutoff (a later feature or change). Change nothing, and say what was missing.
-5. **Fold in a rule.** Change this file, or the script for `tooling`, so that a blind run on `ORIGINAL` would produce the hypothesis. The rule must:
+7. **Fold in a rule.** Change this file, or the script for `tooling`, so that a blind run on `ORIGINAL` would produce the hypothesis. The rule must:
    - be general. Phrase it as a question to ask of any fix, or a source to read, placed in the step that failed: step 3 for channel plans, step 5 for sources and variations, step 6 for semantics and exposure, ranking guidance at the end of step 5 or 6, or "Writing Scripts" for checks.
-   - never name `LATER`, `ORIGINAL`, their fix keys, or the specific behavior or path of `LATER`. That would hand the answer to the validation in step 6, and it overfits. When an example helps, take it from another ticket, or keep it abstract.
+   - never name `LATER`, `ORIGINAL`, their fix keys, or the specific behavior or path of `LATER`. That would hand the answer to the validation in step 8, and it overfits. When an example helps, take it from another ticket, or keep it abstract.
    - prefer sharpening an existing bullet to adding a new one. Merge with a rule that covers the same ground. Keep this file readable, because every run follows all of it.
    - add nothing a run cannot apply. A rule that would need hindsight is `not derivable`.
 
    Show the user the change as a diff before going on.
-6. **Validate blind.** Start a fresh subagent (`general-purpose`) for one attempt. It reproduces steps 2, 3, 5 and 6 for `ORIGINAL` as of the cutoff, in a new folder `qa/journeys/ORIGINAL/missed/LATER/validation/attempt-N/`, and writes no scripts. Get the cutoff from `ORIGINAL`'s `CUTOFF.json`, or compute it with `analyze_fix.py --print-cutoff` into the attempt folder when the ticket was processed in hindsight mode. Extract the blind ticket into the attempt folder (`extract_tickets.py --cutoff <cutoff> --out <attempt folder> ORIGINAL`). Give the subagent:
+8. **Validate blind.** Start a fresh subagent (`general-purpose`) for one attempt. It reproduces steps 2, 3, 5 and 6 for `ORIGINAL` as of the cutoff, in a new folder `qa/journeys/ORIGINAL/missed/LATER/validation/attempt-N/`, and writes no scripts. Get the cutoff from `ORIGINAL`'s `CUTOFF.json`, or compute it with `analyze_fix.py --print-cutoff` into the attempt folder when the ticket was processed in hindsight mode. Extract the blind ticket into the attempt folder (`extract_tickets.py --cutoff <cutoff> --out <attempt folder> ORIGINAL`). Give the subagent:
    - the path of this file, which it follows, the path of the blind `ticket.md`, the source and `at`, and the default counts (`--related 20 --regression 20`);
    - the Blind Rules word for word, with the cutoff and `at`, plus: never open `qa/journeys/ORIGINAL/` outside the attempt folder, any other `missed/` folder, or `references/lessons.md`;
    - the task: write `ANALYSIS.md` (step 3) and `HYPOTHESES.md`, which ranks every related hypothesis (step 5) and every regression risk pair (step 6) it considered, including those below the cut, each with its source and rank;
    - nothing about `LATER`, its behavior, the rule you changed, or why you are asking. The subagent must believe it is an ordinary blind run.
 
-   Then judge, as in step 3: **passed** when a hypothesis within the default counts names `LATER`'s behavior through its path; **ranking** when it appears only below the cut; **failed** when it is absent. On anything but passed, revise the rule (step 5) and try again with a new subagent and the next attempt folder, at most three attempts. After three, keep the best rule, and record it as `validation: failed`, with what the subagents produced instead. Do not weaken the generality requirements to make it pass.
-7. **Guard it** (ask first): add a hindsight script to `ORIGINAL` that reproduces `LATER` (step 8a.4: `Hypothesis` starts with `Hindsight (missed LATER):`), numbered from `summarize.py --existing`'s `NEXT`, and run it under the ticket's existing labels with the run's `--cleanup`. A script that fails on a portal with `ORIGINAL`'s fix and without `LATER`'s, and passes once `LATER`'s fix is in, confirms the diagnosis.
-8. **Record.** Write `missed/LATER/MISS.md` (steps 2–7 in full), and append an entry to `SKILL_DIR/references/lessons.md` in its format. Its `- from:` line names `ORIGINAL` and its fix keys, which marks scored runs on them as contaminated. In `ORIGINAL`'s `REPORT.md`, add a `## Missed LPPs` section with one line per `LATER`: relation, miss type, the rule's location, and validation. Rerun `summarize.py` when a script was added. Do not commit the skill's repository: tell the user what changed in it (`git -C SKILL_DIR diff --stat`), so they can review and commit.
+   Then judge, as in step 5: **passed** when a hypothesis within the default counts names `LATER`'s behavior through its path; **ranking** when it appears only below the cut; **failed** when it is absent. On anything but passed, revise the rule (step 7) and try again with a new subagent and the next attempt folder, at most three attempts. After three, keep the best rule, and record it as `validation: failed`, with what the subagents produced instead. Do not weaken the generality requirements to make it pass.
+9. **Guard it** (ask first): add a hindsight script to `ORIGINAL` that reproduces `LATER` (step 8a.4: `Hypothesis` starts with `Hindsight (missed LATER):`), numbered from `summarize.py --existing`'s `NEXT`, and run it under the ticket's existing labels with the run's `--cleanup`. A script that fails on a portal with `ORIGINAL`'s fix and without `LATER`'s, and passes once `LATER`'s fix is in, confirms the diagnosis.
+10. **Record.** Write `missed/LATER/MISS.md` (steps 4–9 in full), and append an entry to `SKILL_DIR/references/lessons.md` in its format. Its `- from:` line names `ORIGINAL` and its fix keys, which marks scored runs on them as contaminated. In `ORIGINAL`'s `REPORT.md`, add a `## Missed LPPs` section with one line per `LATER`: relation, miss type, the rule's location, and validation. Rerun `summarize.py` when a script was added. Do not commit the skill's repository: tell the user what changed in it (`git -C SKILL_DIR diff --stat`), so they can review and commit.
 
 Tell the user, per `LATER`: the relation, the score against existing scripts, the miss type, the rule (where, and its text), the validation result and attempts, and the hindsight script's verdicts.
 

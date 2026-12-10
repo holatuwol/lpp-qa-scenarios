@@ -31,6 +31,7 @@ The skill reads the state from the files below, so a new session needs no other 
 
 ```
 qa/scenarios/<KEY>.json          the Jira exports (input; never edited)
+qa/scenarios/MISSED.tsv          which earlier ticket each missed LPP was missed from (you may edit it)
 qa/journeys/
   README.md                      this file
   ENV.json                       the last probe: portal URL, version and hotfixes, channels
@@ -105,7 +106,7 @@ When a later customer ticket turns out to be something the skill should have fou
 /lpp-qa-scenarios --missed <later LPP> --from <earlier LPP>
 ```
 
-It fetches the later ticket into `<earlier>/missed/<later>/`, works out how it relates to the earlier fix, scores it against the existing scripts, and diagnoses why it was missed. Then it folds a general rule into the skill and checks it: a fresh agent that knows nothing of the later ticket reruns the analysis blind and must now come up with the right hypothesis. The post-mortem is `missed/<later>/MISS.md`. Each lesson is also catalogued in the skill's `references/lessons.md`, which generation never reads. A scored run on a ticket a lesson came from is flagged as contaminated.
+It downloads the later ticket into `qa/scenarios/` like any ticket, and records the pair in `qa/scenarios/MISSED.tsv` (`missed`, `from`, `added`; you can also add a line there yourself, and the next run picks it up). The later ticket then gets its own journey, written before anything is learned from it, and is run, rerun and compared like any other ticket from then on. Then the skill works out how it relates to the earlier fix, scores it against the existing scripts, and diagnoses why it was missed. Then it folds a general rule into the skill and checks it: a fresh agent that knows nothing of the later ticket reruns the analysis blind and must now come up with the right hypothesis. The post-mortem is `missed/<later>/MISS.md`. Each lesson is also catalogued in the skill's `references/lessons.md`, which generation never reads. A scored run on a ticket a lesson came from is flagged as contaminated.
 
 ## Re-running, Also on Another Version
 
