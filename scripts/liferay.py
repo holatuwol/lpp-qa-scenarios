@@ -37,7 +37,7 @@ SKILL_DIR = os.path.dirname(SCRIPTS_DIR)
 LOGIN_PORTLET = "com_liferay_login_web_portlet_LoginPortlet"
 SERVER_ADMIN_PORTLET = "com_liferay_server_admin_web_portlet_ServerAdminPortlet"
 
-PRE = re.compile(r"<pre[^>]*>(.*?)</pre>", re.S)
+PRE_START = re.compile(r"<pre[^>]*>")
 
 
 class PortalUnavailable(Exception):
@@ -343,22 +343,36 @@ def parse_server_admin(page, status=200):
 
 
 def parse_console(page):
-    """Return (ok, text) from the console page that follows the runScript action."""
+    """Return (ok, text) from the console page that follows the runScript action.
 
-    def pre_after(index, window=4000):
-        match = PRE.search(page, index, index + window)
-        return html.unescape(match.group(1)) if match else None
+    EditServerMVCActionCommand._runScript stores the output only when the script ran
+    without a ScriptingException, and script.jsp prints the "Output" label only when
+    that output is not empty. So the label means success, and is checked first:
+    error boxes elsewhere on the page (captcha, theme, other portlets) cannot be
+    mistaken for the script's error. Without the label, the only <pre> left on the
+    page is the ScriptingException's. Output has no size limit.
+    """
 
-    for alert in re.finditer(r'class="[^"]*alert-danger[^"]*"', page):
-        text = pre_after(alert.end())
-        if text is not None:
-            return False, text
+    def pre_after(index):
+        start = PRE_START.search(page, index)
+        if not start:
+            return None
+        end = page.find("</pre>", start.end())
+        if end < 0:
+            return None
+        return html.unescape(page[start.end():end])
+
     label = re.search(r"<b>\s*Output\s*</b>", page, re.I)
     if label:
         text = pre_after(label.end())
         if text is not None:
             return True, text
-    if "alert-danger" in page:
+        return False, "The console printed an Output label but no readable <pre> block; check the portal log."
+    alert = re.search(r'class="[^"]*alert-danger[^"]*"', page)
+    if alert:
+        text = pre_after(alert.start())
+        if text is not None:
+            return False, text
         return False, "The console reported an error without details; check the portal log."
     return True, ""
 
