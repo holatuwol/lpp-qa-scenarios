@@ -1,6 +1,6 @@
 # QA Journeys
 
-This folder is written by the **lpp-qa-scenarios** skill for Claude Code (`~/.claude/skills/lpp-qa-scenarios`). It turns the Jira exports in `qa/scenarios/*.json` into scripts that reproduce each ticket against a local Liferay portal. It also writes scripts that predict related bugs and regressions of the fix, runs them, and reports what happened.
+This folder is written by the **lpp-qa-scenarios** skill for Claude Code. It turns the Jira exports in `qa/scenarios/*.json` into scripts that reproduce each ticket against a local Liferay portal. It also writes scripts that predict related bugs and regressions of the fix, runs them, and reports what happened.
 
 The skill copies this file here on every run: edit the copy in the skill (`assets/README.md`), not this one.
 
@@ -10,11 +10,14 @@ Start Claude Code in the repository (the folder that holds `qa/`) and say what y
 
 | You want to | Say |
 |---|---|
+| Run everything | "Use lpp-qa-scenarios." It goes over every ticket in `qa/scenarios/`: tickets without scripts get them written and run; tickets with scripts have all of them run again, unchanged. |
 | See where things stand | "Use lpp-qa-scenarios: summarize the state of qa/journeys and what is left to do." |
-| Process new tickets | Save the Jira JSON in `qa/scenarios/`, then: "Use lpp-qa-scenarios on the new tickets." (Or name keys that have no file yet: it opens them in your browser to save.) |
-| Re-run the tests on a new version or hotfix | Start that portal, then: "Use lpp-qa-scenarios to rerun LPP-12345 on the portal at localhost:8080 and compare with the last run." |
+| Process new tickets | Save the Jira JSON in `qa/scenarios/` and run everything: only the new tickets get scripts written. (Or name keys that have no file yet: it opens them in your browser to save.) |
+| Re-run the tests on a new version or hotfix | Start that portal and run everything (or name tickets): it labels the run with the new version and compares with the last one (see "Re-running, Also on Another Version"). |
+| Compare with another earlier run | "Use lpp-qa-scenarios to compare LPP-12345's latest run with the 2025.q1.14-hotfix-661 run." |
 | Add more scripts | "Use lpp-qa-scenarios --more on LPP-12345" (optionally `--related 10 --regression 10`). |
-| Start a ticket over | "Use lpp-qa-scenarios --force on LPP-12345" (regenerates every script). |
+| Start a ticket over | "Use lpp-qa-scenarios --force on LPP-12345" (regenerates every script, then runs them). |
+| Only write scripts | "Use lpp-qa-scenarios --no-run" (tickets that already have scripts are left alone). |
 | Score the predictions | "Use lpp-qa-scenarios to freeze and reveal LPP-12345 and score the predictions." |
 | Browse the results | "Start the qa/journeys results server." |
 | Remove the test data the scripts kept | "Use lpp-qa-scenarios to clean up the data kept for LPP-12345." |
@@ -54,15 +57,24 @@ The skill exists to **predict** what a fix breaks, so it asks how much of the fi
 
 Each report records its mode and cutoff. Scripts added after a reveal are marked **hindsight** and are never scored. `--more` can add another frozen batch only while nothing has been revealed.
 
-## Re-running on Another Version
+## Re-running, Also on Another Version
 
-Each run against a portal is recorded under a **label** that names its version and hotfixes, as Control Panel > System Administration shows them (for example `2025.q1.14-hotfix-661`). To test a new version or hotfix:
+Every plain run re-runs the scripts that exist. Each run against a portal is recorded under a **label** that names its version and hotfixes, as Control Panel > System Administration shows them (for example `2025.q1.14-hotfix-670`). Results of earlier labels are never overwritten by another version.
+
+### What happens when you install another hotfix and run the skill
+
+Say a ticket has runs on `2025.q1.14-hotfix-661` (without the fix) and `2025.q1.14-hotfix-670` (with it), and you install hotfix-680:
 
 1. Start the portal. The skill never installs hotfixes or restarts the portal for you.
-2. Ask the skill to rerun the ticket. It probes the portal, picks the label from its version, runs the same scripts unchanged, and compares with an earlier label:
-   - **without the fix → with it**: did the fix work, and what else changed (`FIXED`, `STILL_OPEN`, `REGRESSION`)?
-   - **one fixed version → another** (`compare.py --versions`): did an upgrade or a new hotfix break it again (`STILL_FIXED`, `REGRESSION`)?
-3. Read `COMPARE.md` and the updated `REPORT.md`.
+2. Run the skill (all tickets, or the ones you name). The probe names the run `2025.q1.14-hotfix-680`. Every script of the ticket runs again, unchanged, and its results go to `runs/2025.q1.14-hotfix-680/`. The skill asks once what to do with test data.
+3. It compares with the **latest earlier label** only, here hotfix-670, and writes `COMPARE-2025.q1.14-hotfix-680.md`. Both portals should have the fix, so it is a **version comparison** (`compare.py --versions`): "did the new hotfix change anything?", not "did the fix work?". `REPORT.md` gets a row in `## Version Runs`; earlier comparisons stay as they are.
+4. To see the whole effect of the fix as shipped in the new hotfix, ask for a comparison with the label without the fix as well (hotfix-661 here).
+
+### Things to know
+
+- **Database resets.** Installing a hotfix sometimes resets the portal's database: settings such as Publications go back to their defaults, and data kept from earlier runs is gone, though `KEPT.tsv` still lists it. The scripts create their own data, so results are not affected.
+- **Same version again.** Running again on a version that already has a label replaces that label's results. A label that was recorded on another version is refused (`@@LABEL_MISMATCH`), so versions never mix.
+- **Changed APIs.** A script that fails on a new version because an API changed is reported as `ERROR`, a finding about the version. An adapted copy is added as a new script, so the old results stay comparable.
 
 ## Commands
 
@@ -72,7 +84,7 @@ The skill runs these itself. They are listed here for a quick look by hand, from
 python3 -I $S/probe_portal.py                          # portal version, hotfixes, label, channels
 python3 -I $S/summarize.py --existing qa/journeys/KEY  # a ticket's scripts, batches, next numbers
 python3 -I $S/run.py --label LABEL qa/journeys/KEY     # run a ticket's scripts against the portal
-python3 -I $S/compare.py --before A --after B [--versions] --out qa/journeys/KEY/COMPARE.md qa/journeys/KEY
+python3 -I $S/compare.py --before A --after B [--versions] --out qa/journeys/KEY/COMPARE-B.md qa/journeys/KEY
 python3 -I $S/serve.py --root qa/journeys              # browse this folder (Caddy, 127.0.0.1); --stop, --status
 python3 -I $S/cleanup.py qa/journeys/KEY               # list kept test data; add --yes to delete it
 ```

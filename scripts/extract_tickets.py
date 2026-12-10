@@ -4,6 +4,7 @@
 Usage:
     extract_tickets.py [--scenarios DIR] [--out DIR] [--cutoff ISO] [KEY ...]
     extract_tickets.py --fixes [--scenarios DIR] [KEY ...]     print KEY<TAB>fix keys; write nothing
+    extract_tickets.py --dry-run [--scenarios DIR] [KEY ...]   print the usual lines; write nothing
 
 With --cutoff, ticket.md shows the ticket as it stood then (blind mode): later
 comments and pull requests, the resolution, and every link but the fix are left out.
@@ -422,6 +423,8 @@ def main():
     parser.add_argument("--cutoff", help="blind extract: the ticket as it stood at this ISO date-time")
     parser.add_argument("--fixes", action="store_true",
                         help="print KEY and its fix tickets (is fixed by), and write nothing")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print the usual KEY/sha lines without writing ticket.md (to see if an export changed)")
     parser.add_argument("keys", nargs="*")
     args = parser.parse_args()
     cutoff = parse_when(args.cutoff) if args.cutoff else None
@@ -452,8 +455,9 @@ def main():
                 json.dumps(issue, sort_keys=True).encode("utf-8")
             ).hexdigest()[:16]
             target = Path(args.out) / key / "ticket.md"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(markdown, encoding="utf-8")
+            if not args.dry_run:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(markdown, encoding="utf-8")
             summary = (issue.get("fields") or {}).get("summary", "")
             print(f"{key}\t{digest}\t{target}\t{summary}")
             found += 1

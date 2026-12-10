@@ -18,9 +18,9 @@ The skill is meant to be rerun: in the same repository after new tickets arrive,
 Everything is optional. Read them from the user's request.
 
 - Ticket keys (`LPP-12345 LPP-67890`): process only these. Keys with no file in `qa/scenarios/` are downloaded first, through the user's browser (step 1).
-- `--force`: regenerate tickets that already have an up-to-date report, from scratch.
-- `--more`: add scripts to tickets that already have them, keeping every existing script (see "Adding Scripts"). `--related N` and `--regression N` then count the scripts to add (default 20 each). Combine with ticket keys to choose the tickets; without keys, every ticket with a `REPORT.md`.
-- `--no-run`: write scripts only; do not contact a portal.
+- `--force`: regenerate the scripts of tickets that already have them, from scratch, instead of only running them.
+- `--more`: add scripts to tickets that already have them, keeping every existing script (see "Adding Scripts"). `--related N` and `--regression N` then count the scripts to add (default 20 each). Combine with ticket keys to choose the tickets; without keys, every ticket that has scripts.
+- `--no-run`: write scripts only; do not contact a portal. Tickets that already have scripts are then left alone.
 - `--channels groovy,rest,browser`: restrict the channels (default: all that `probe_portal.py` reports as working).
 - `--url`, `--user`, `--password`: the portal to run against. Defaults: `LIFERAY_URL`, `LIFERAY_USER`, `LIFERAY_PASSWORD`, then `http://localhost:8080`, `test@liferay.com`, `test`.
 - `--related N`: the number of related-issue scripts per ticket (default 20, at most 100).
@@ -31,6 +31,17 @@ Everything is optional. Read them from the user's request.
 - `--mode blind|scored|hindsight`: how much the skill may know about what happened after the fix (see "Prediction Modes"). When not given, ask (step 1).
 - `--cutoff ISO`: the blind cutoff, instead of the moment the fix landed (step 2).
 - `--no-serve`: do not start the Caddy server that serves `qa/journeys/` for browsing (step 2).
+
+## What a Run Does by Default
+
+A plain run goes over **every ticket** in `qa/scenarios/` (or only the keys named) and sorts each one by its folder `qa/journeys/<KEY>/`:
+
+- **No scripts yet** (no `reproduce.*`, `related-*` or `regression-*` file): **generate and run.** Steps 2–7, then 8 and 9.
+- **Scripts present:** **run them, all of them, unchanged.** Do not extract the ticket again, analyze the fix again or write scripts; go to step 7 as described in "Running Existing Scripts", which also compares with the earlier runs, then step 9.
+
+Every ticket's scripts run on every plain run, so the latest results always match the portal that is up. Only these change the default: `--force` (regenerate, then run), `--more` (add scripts, run only those), `--no-run` (generate only; tickets with scripts are skipped), and ticket keys (limit the run to them).
+
+Before you start, tell the user which tickets will be generated and which will only be run. When a ticket with scripts has a changed export (`extract_tickets.py --dry-run` prints a sha that differs from `source_sha` in its `REPORT.md`), still only run it, and tell the user they can pass `--force` to regenerate it from the new export. A folder with scripts but no `REPORT.md` (an interrupted run) is run like any other, then gets its report in step 9.
 
 ## Prediction Modes
 
@@ -101,7 +112,7 @@ qa/journeys/
    `SAVED` copied the file to `qa/scenarios/`. `LOGIN` means the browser saved a sign-in or error page: ask the user to sign in to Jira, then save it again. `MISSING` means no new file was found: ask where the browser saved it, and pass that folder with `--downloads`. Continue with the tickets you have, and say which ones are still missing.
 
    After step 2, look at each ticket's **Links** for the fix ticket (`is fixed by LPD-...`) and closely related tickets (`relates`). In `blind` and `scored` mode the blind `ticket.md` shows only the fix link: offer to fetch only the fix ticket, and extract it with the same `--cutoff`. In `hindsight` mode, offer to fetch any of them the same way: their descriptions and comments often explain the root cause, and they feed steps 3 and 5. Save them as `qa/scenarios/<KEY>.json` only when the user wants them processed as tickets too; otherwise collect them into `qa/journeys/<ticket>/linked/` with `--scenarios`, and read them with `extract_tickets.py --scenarios qa/journeys/<ticket>/linked --out qa/journeys/<ticket>/linked`.
-2. **Ask how to proceed**, unless the user passed `--mode`. Ask once per run, before anything is extracted, with one question (use the question tool when you have one). Say what was found: which tickets name a fix (`extract_tickets.py --fixes` prints `KEY<TAB>fix keys`; it reads only the links), and that the source holds the fix's later history. Offer:
+2. **Ask how to proceed**, unless the user passed `--mode` or no ticket will have scripts generated in this run (tickets that already have scripts keep the mode recorded in their `REPORT.md`). Ask once per run, before anything is extracted, with one question (use the question tool when you have one). Say what was found: which tickets name a fix (`extract_tickets.py --fixes` prints `KEY<TAB>fix keys`; it reads only the links), and that the source holds the fix's later history. Offer:
    - **Blind, then score (recommended):** scripts are written from what was known when the fix landed, frozen, then compared with what actually broke later. Measures whether the skill predicts regressions.
    - **Blind only:** the same, without looking at the later history at all.
    - **Use everything (hindsight):** reads later commits, comments and linked tickets too. Best coverage of a known fix, but it cannot show that the skill predicts anything.
@@ -157,7 +168,7 @@ It starts Caddy (a local `caddy` binary, otherwise the `caddy:2` Docker image) o
 
 The extract script prints one line per ticket: `KEY  source-sha  path/to/ticket.md  summary`. Work from `ticket.md`, not the JSON: it holds the summary, components, affected versions, links, steps to reproduce, current and expected behavior, the environments it was reproduced on, the fix PRs, and the human comments.
 
-**Choosing what to process.** With `--more`, process the named tickets (or every ticket with a `REPORT.md`) as described in "Adding Scripts", and nothing else. Otherwise, skip a ticket when its `REPORT.md` exists, the `source_sha` in its front matter equals the sha just printed, and its `mode` and `cutoff` equal this run's, unless the user named the ticket or passed `--force`. A ticket last run in `hindsight` mode is never reused for a blind run: its scripts were written with hindsight. Move its folder aside (ask first) or write the blind run's scripts in a fresh folder. Tell the user which tickets you skipped.
+**Choosing what to process.** Extract only the tickets that get scripts generated in this run (see "What a Run Does by Default"): extracting again would overwrite the `ticket.md` that existing scripts were written from. With `--more`, process the named tickets (or every ticket with scripts) as described in "Adding Scripts". With `--force`, regenerate the named tickets (or all of them); when the chosen mode is blind and a ticket's existing scripts were written in `hindsight` mode, move its folder aside first (ask), since blind scripts cannot be written next to hindsight ones.
 
 When more than one ticket needs work, give each ticket's steps 3–6 to its own subagent (`general-purpose`); at the default counts a ticket has up to 41 scripts, so when `--related` plus `--regression` exceeds 20, split one ticket's scripts across subagents by kind (related, regression), each given the ranked list of hypotheses or risk pairs it owns, so that no two write the same scenario. Give it the ticket path, the mode, the source location and portal version from step 1, in `blind` and `scored` mode the "Blind Rules" word for word with the cutoff and `at` from `CUTOFF.json`, the probe output (`qa/journeys/ENV.json`), the paths to `channels.md`, `groovy-patterns.md` and the three templates in `assets/`, and the rules in "Writing Scripts", and have it write the scripts only. You run every script yourself, one at a time (step 7), because scripts can change portal-wide settings and must not overlap.
 
@@ -241,7 +252,7 @@ Skip this step with `--no-run`.
    python3 -I SKILL_DIR/scripts/run.py --url "$URL" qa/journeys/<KEY>      # reproduce.*, related-*, regression-*, in order
    ```
 
-   Add `--label before` (the portal lacks the fix) or `--label after` (it has it) whenever the ticket names a fix, so that step 8 can compare the runs (`@@LABEL_MISMATCH` means the label was first recorded on another version or hotfix: stop and use a new label, see "Re-running on Another Version"), and `--repeat N` when requested or when the ticket calls reproduction inconsistent. A labelled run also records the portal version and its installed hotfixes as System Administration shows them (`system_admin` in `runs/<label>/ENV.json`), and fingerprints of the running bytes of every class and JSP that `FIX.json` lists.
+   Add `--label before` (the portal lacks the fix) or `--label after` (it has it) whenever the ticket names a fix, so that step 8 can compare the runs (`@@LABEL_MISMATCH` means the label was first recorded on another version or hotfix: stop and use a new label, see "Running Existing Scripts"), and `--repeat N` when requested or when the ticket calls reproduction inconsistent. A labelled run also records the portal version and its installed hotfixes as System Administration shows them (`system_admin` in `runs/<label>/ENV.json`), and fingerprints of the running bytes of every class and JSP that `FIX.json` lists.
 
    The runner prints the script's output and ends each script with `@@LOG <n>` (ERROR/WARN entries the portal logged meanwhile) and `@@VERDICT <script> <VERDICT>`. Exit codes: `0` ran, `1` a script raised an error or printed no verdict, `2` the portal is unreachable or sign-in failed, `3` the script console is disabled, `4` the browser could not start. On `2` or `3`, stop running, tell the user what to fix (start the portal, check the credentials, or enable Script Management), and still finish the reports with the verdicts marked `NOT_RUN`. On `4`, run `setup_browser.py`, then rerun; mark browser scripts `NOT_RUN` if it stays broken.
 4. When the result is a script bug (Groovy `unable to resolve class`, `No signature of method`, `MissingPropertyException`; REST `404` on the endpoint itself or `400` on the request shape; a browser `TimeoutError` waiting for a selector), fix the script and rerun it: check the signature in source, the path in the portal's OpenAPI, or the selector in a saved screenshot or HTML. Stop after three attempts and report `ERROR` with the last message.
@@ -371,13 +382,13 @@ Use this when a ticket already has scripts and the user wants more of them: othe
    It refuses when anything was revealed, when the cutoff or revision differ, or when a frozen script changed. Then reveal and score as in step 8a, when the user wants the score now.
 7. **Update the report** (step 9): add the new scripts to `## Results`, move the hypotheses and risk pairs now scripted out of the "Not Scripted" lists, rerun `summarize.py`, and rebuild `SUMMARY.md`. Tell the user how many scripts were added per kind, from which sources, and their verdicts.
 
-## Re-running on Another Version
+## Running Existing Scripts
 
-Use this when the user asks to run existing scripts again on another portal: a new quarterly release, an update, another hotfix, or the same portal after a change. The scripts stay as they are; only the portal differs.
+This is what a plain run does for every ticket that already has scripts (see "What a Run Does by Default"), on the same portal as before or on another one: a new quarterly release, an update, another hotfix, or the same portal after a change. The scripts stay as they are; only the portal may differ.
 
-1. **Copy the README** and **probe the portal** (step 1). Its `label` names the version and hotfixes as System Administration shows them (`2025.q1.14-hotfix-661`). Ask the user which earlier label to compare with when it is not obvious: list the labels under each ticket's `runs/` with the version and hotfixes in their `ENV.json`.
+1. **Copy the README** and **probe the portal** (step 1), once for the whole run. Its `label` names the version and hotfixes as System Administration shows them (`2025.q1.14-hotfix-661`). Compare with the ticket's latest earlier label (by the date of its `ENV.json`); ask the user only when it is ambiguous, listing the labels under `runs/` with the version and hotfixes in their `ENV.json`. When the only earlier labels are on the same version and hotfixes, there is nothing to compare: report the verdicts, and any that differ from the last run of that label as possible flakiness.
 2. **Do not regenerate or edit scripts.** A script that fails with a script error on the new version (an API that changed) is a finding about the version: report it as `ERROR` with the message, then offer to adapt a copy of it. An adapted script is a new script (`--more`), so the old results stay comparable.
-3. **Run** every script of the ticket (step 7) with `--label <label from the probe>`, the same `--cleanup` as before, and `--repeat` when earlier runs were `FLAKY`. When the label already exists for this ticket, the run would mix versions: check `ENV.json` in that label, and add a suffix (`-2`) when the user wants a fresh run on the same version.
+3. **Run** every script of the ticket (step 7) with `--label <label from the probe>`, the run's `--cleanup` (asked once for the whole run), and `--repeat` when earlier runs were `FLAKY`. Running again under an existing label replaces that label's results for the same version; `@@LABEL_MISMATCH` means the label belongs to another version: use a new label.
 4. **Compare** with the chosen earlier label:
 
    ```bash
