@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Summarize the scenarios the scripts test, from their header comments.
+
+Usage:
+    summarize.py [--root qa/journeys] [KEY ...]
+
+For each ticket folder under --root (or only the given keys), reads the header
+block of every reproduce.*, related-* and regression-* script (the fields the
+templates in assets/ define), and the latest result of each script: the newest
+labelled run (runs/<label>/<script>.json) or unlabelled run (<script>.out.txt).
+
+Writes:
+  <root>/<KEY>/SCENARIOS.md  what each script tests, in plain words: scenario,
+                             hypothesis, setup, steps, expected and broken
+                             behavior, how it is decided, channels, parts, result
+  <root>/SCENARIOS.md        one table across all tickets
+
+Prints a HEADER line for each script whose header is incomplete (a missing
+field, or a {{placeholder}} left in) and exits 1 when there is one, so they can
+be fixed. Standard library only.
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+
+RUNNABLE = (".groovy", ".py", ".mjs")
+PREFIXES = ("reproduce.", "related-", "regression-")
+FIELDS = ["Ticket", "Scenario", "Kind", "Hypothesis", "Channels", "Setup", "Source", "Version",
+          "Expected (fixed)", "Actual (bug)", "Decided by"]
+REQUIRED = ["Scenario", "Setup", "Expected (fixed)", "Actual (bug)", "Decided by"]
+FIELD_RE = re.compile(r"^(" + "|".join(re.escape(f) for f in FIELDS) + r"):\s*(.*)$")
+
+
+def header_lines(text):
+    text = text.lstrip("\ufeff")
+    m = re.match(r'\s*(?:"""(.*?)"""|/\*\*?(.*?)\*/)', text, re.S)
+    if not m:
+        return []
+    block = m.group(1) if m.group(1) is not None else m.group(2)
+    lines = []
+    for line in block.split("\n"):
+        line = re.sub(r"^\s*\* ?", "", line) if m.group(2) is not None else line
+        lines.append(line.rstrip())
+    return lines
+
+
+def parse_header(text):
+    fields, steps = {}, []
+    current, in_steps = None, False
+    for line in header_lines(text):
+        m = FIELD_RE.match(line)
+        if m:
+            current, in_steps = m.group(1), False
+            fields[current] = m.group(2).strip()
+            continue
+        if re.match(r"^(Ticket )?[Ss]teps\b", line):
+            current, in_steps = None, True
+            continue
+        if not line.strip():
+            current = None
+            if in_steps and steps:
+                in_steps = False
+            continue
+        if in_steps:
+            if line.strip() != "...":
+                steps.append(line.strip())
+        elif current and line.startswith((" ", "\t")):
+            fields[current] += " " + line.strip()
+    return fields, steps
+
+
+def kind_of(name, fields):
+    kind = fields.get("Kind", "").split()[0].strip("|") if fields.get("Kind") else ""
+    if kind in ("reproduce", "related", "regression"):
+        return kind
+    return name.split(".")[0].split("-")[0]
+
+
+def latest_result(folder, name):
+    candidates = []
+    for path in glob.glob(os.path.join(folder, "runs", "*", name + ".json")):
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        verdicts = sorted({r["verdict"] for r in data.get("runs", [])})
+        verdict = verdicts[0] if len(verdicts) == 1 else "FLAKY (" + "/".join(verdicts) + ")"
+        reason = (data.get("runs") or [{}])[-1].get("reason", "")
+        outs = sorted(glob.glob(os.path.join(os.path.dirname(path), name + "*.out.txt")), key=os.path.getmtime)
+        candidates.append((os.path.getmtime(path), verdict, reason, f"label `{data.get('label')}`",
+                           outs[-1] if outs else None))
+    out = os.path.join(folder, name + ".out.txt")
+    if os.path.isfile(out):
+        text = open(out, encoding="utf-8", errors="replace").read()
+        m = re.findall(r"^@@RESULT\s+(\S+)\s*(.*)$", text, re.M)
+        if m:
+            candidates.append((os.path.getmtime(out), m[-1][0], m[-1][1], "unlabelled run", out))
+    if not candidates:
+        return "NOT_RUN", "", "", []
+    _, verdict, reason, where, out_file = max(candidates, key=lambda c: c[0])
+    looks = []
+    if out_file and os.path.isfile(out_file):
+        text = open(out_file, encoding="utf-8", errors="replace").read()
+        for line in re.findall(r"^@@LOOK\s+(.*)$", text, re.M):
+            looks.append([part.strip() for part in line.split(" :: ")])
+    return verdict, reason, where, looks
+
+
+def parts_of(folder, text):
+    names = set(re.findall(r'["\']([\w.-]+\.part\.(?:groovy|mjs))["\']', text))
+    return sorted(n for n in names if os.path.isfile(os.path.join(folder, n)))
+
+
+EMOJI = {
+    "NOT_REPRODUCED": "✅",
+    "REPRODUCED": "❌",
+    "MANUAL_CHECK": "👀",
+    "ERROR": "⚠️",
+    "MISSING": "⚠️",
+    "NOT_RUN": "⏳",
+}
+
+LEGEND = ("✅ works as expected · ❌ bug observed (for regression scripts: the behavior broke) · "
+          "🎲 flaky · 👀 needs a manual check · ⚠️ script error or unknown result · ⏳ not run")
+
+
+def emoji(verdict):
+    if verdict.startswith("FLAKY"):
+        return "🎲"
+    return EMOJI.get(verdict, "⚠️")
+
+
+def cell(text):
+    return (text or "").replace("|", "\\|").replace("\n", " ")
+
+
+def summarize_ticket(folder):
+    key = os.path.basename(folder.rstrip("/"))
+    title = key
+    ticket_md = os.path.join(folder, "ticket.md")
+    if os.path.isfile(ticket_md):
+        first = open(ticket_md, encoding="utf-8").readline().strip()
+        title = first.lstrip("# ") or key
+    scripts = sorted(
+        n for n in os.listdir(folder)
+        if n.endswith(RUNNABLE) and n.startswith(PREFIXES) and ".part." not in n
+    )
+    order = {"reproduce": 0, "related": 1, "regression": 2}
+    rows, problems = [], []
+    for name in scripts:
+        text = open(os.path.join(folder, name), encoding="utf-8", errors="replace").read()
+        fields, steps = parse_header(text)
+        kind = kind_of(name, fields)
+        missing = [f for f in REQUIRED if not fields.get(f)]
+        if kind != "reproduce" and not fields.get("Hypothesis"):
+            missing.append("Hypothesis")
+        if not steps:
+            missing.append("Steps")
+        if missing:
+            problems.append(f"HEADER\t{folder}/{name}\tmissing: {', '.join(missing)}")
+        if "{{" in "\n".join(header_lines(text)):
+            problems.append(f"HEADER\t{folder}/{name}\ttemplate placeholders left in the header")
+        verdict, reason, where, looks = latest_result(folder, name)
+        rows.append({"name": name, "kind": kind, "fields": fields, "steps": steps,
+                     "parts": parts_of(folder, text), "verdict": verdict, "reason": reason, "where": where,
+                     "looks": looks})
+    rows.sort(key=lambda r: (order.get(r["kind"], 3), r["name"]))
+
+    md = [f"# Scenarios: {title}", "",
+          "Generated by summarize.py from the script headers; edit the headers, not this file.", "", LEGEND, ""]
+    md += ["| Script | Kind | Scenario | Channels | Result |", "|---|---|---|---|---|"]
+    for r in rows:
+        md.append(f"| [{r['name']}]({r['name']}) | {r['kind']} | {cell(r['fields'].get('Scenario'))} | "
+                  f"{cell(r['fields'].get('Channels'))} | {emoji(r['verdict'])} |")
+    for r in rows:
+        f = r["fields"]
+        md += ["", f"## {r['name']}", ""]
+        md.append(f"**Scenario.** {f.get('Scenario', '(missing)')}")
+        if r["kind"] != "reproduce" or (f.get("Hypothesis") and f["Hypothesis"].lower() != "reported scenario"):
+            md += ["", f"**Hypothesis.** {f.get('Hypothesis', '(missing)')}"]
+        md += ["", f"**Setup.** {f.get('Setup', '(missing)')}", "", "**Steps.**", ""]
+        md += [f"- {s}" for s in r["steps"]] or ["- (missing)"]
+        md += ["",
+               f"- **Expected:** {f.get('Expected (fixed)', '(missing)')}",
+               f"- **Broken:** {f.get('Actual (bug)', '(missing)')}",
+               f"- **Decided by:** {f.get('Decided by', '(missing)')}",
+               f"- **Channels:** {f.get('Channels', '(not stated)')}"
+               + (f"; parts: {', '.join(r['parts'])}" if r["parts"] else "")]
+        result = emoji(r["verdict"]) + (f" ({r['where']})" if r["where"] else "") + (f": {r['reason']}" if r["reason"] else "")
+        md.append(f"- **Latest result:** {result}")
+        if r["verdict"] == "MANUAL_CHECK":
+            md += ["", "**Check by eye** (the script already did every step; only look):", ""]
+            for look in r["looks"] or [["(the script printed no @@LOOK line)"]]:
+                look = look + [""] * (4 - len(look))
+                where_to = f"[screenshot]({os.path.relpath(look[3], folder)}) or {look[0]}" if look[3] else look[0]
+                md.append(f"- {where_to}: correct if {look[1] or '?'}; broken if {look[2] or '?'}")
+    with open(os.path.join(folder, "SCENARIOS.md"), "w", encoding="utf-8") as out:
+        out.write("\n".join(md).rstrip() + "\n")
+    return key, title, rows, problems
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", default="qa/journeys")
+    parser.add_argument("keys", nargs="*")
+    args = parser.parse_args()
+    if not os.path.isdir(args.root):
+        sys.exit(f"No {args.root} folder")
+
+    folders = sorted(
+        os.path.join(args.root, d) for d in os.listdir(args.root)
+        if os.path.isdir(os.path.join(args.root, d)) and (not args.keys or d.upper() in {k.upper() for k in args.keys})
+    )
+    index = ["# Scenarios Under Test", "",
+             "Generated by summarize.py; one row per script. Details in each ticket's SCENARIOS.md.", "", LEGEND, "",
+             "| Ticket | Script | Kind | Scenario | Result |", "|---|---|---|---|---|"]
+    all_problems, count = [], 0
+    for folder in folders:
+        if not any(n.startswith(PREFIXES) for n in os.listdir(folder)):
+            continue
+        key, title, rows, problems = summarize_ticket(folder)
+        all_problems += problems
+        for r in rows:
+            count += 1
+            index.append(f"| [{key}]({key}/SCENARIOS.md) | {r['name']} | {r['kind']} | "
+                         f"{cell(r['fields'].get('Scenario'))} | {emoji(r['verdict'])} |")
+        print(f"WROTE\t{folder}/SCENARIOS.md\t{len(rows)} scripts")
+    if not args.keys:
+        with open(os.path.join(args.root, "SCENARIOS.md"), "w", encoding="utf-8") as out:
+            out.write("\n".join(index).rstrip() + "\n")
+        print(f"WROTE\t{args.root}/SCENARIOS.md\t{count} scripts")
+    for p in all_problems:
+        print(p)
+    return 1 if all_problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
