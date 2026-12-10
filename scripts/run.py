@@ -52,10 +52,15 @@ import liferay  # noqa: E402
 RUNNABLE = (".groovy", ".py", ".mjs")
 
 
+def natural(name):
+    """related-9 before related-10 before related-100."""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", name)]
+
+
 def expand(targets):
     for target in targets:
         if os.path.isdir(target):
-            names = sorted(os.listdir(target))
+            names = sorted(os.listdir(target), key=natural)
             for name in names:
                 if ".part." in name or not name.endswith(RUNNABLE):
                     continue
