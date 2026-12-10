@@ -95,6 +95,16 @@ The skill exists to **predict** what a fix breaks, so it asks how much of the fi
 
 Each report records its mode and cutoff. Scripts added after a reveal are marked **hindsight** and are never scored. `--more` can add another frozen batch only while nothing has been revealed.
 
+## Learning From Missed LPPs
+
+When a later customer ticket turns out to be something the skill should have found from an earlier ticket's fix (a regression, or a sibling the fix left open), hand it to the skill:
+
+```
+/lpp-qa-scenarios --missed <later LPP> --from <earlier LPP>
+```
+
+It fetches the later ticket into `<earlier>/missed/<later>/`, works out how it relates to the earlier fix, scores it against the existing scripts, and diagnoses why it was missed. Then it folds a general rule into the skill and checks it: a fresh agent that knows nothing of the later ticket reruns the analysis blind and must now come up with the right hypothesis. The post-mortem is `missed/<later>/MISS.md`. Each lesson is also catalogued in the skill's `references/lessons.md`, which generation never reads. A scored run on a ticket a lesson came from is flagged as contaminated.
+
 ## Re-running, Also on Another Version
 
 Every plain run re-runs the scripts that exist. Each run against a portal is recorded under a **label** that names its version and hotfixes, as Control Panel > System Administration shows them (for example `2025.q1.14-hotfix-670`). Results of earlier labels are never overwritten by another version.

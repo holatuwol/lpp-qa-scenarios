@@ -11,6 +11,10 @@ freeze  writes DIR/PREDICTIONS.json: the cutoff, the revision the source was rea
         Hypothesis, as batch 1. From then on the scripts are the predictions. Refuses to
         overwrite an existing freeze (delete it by hand to start again, and say so in
         the report).
+        When a rule in SKILL.md was learned from this ticket or its fix (a `- from:` line
+        in references/lessons.md names the folder's key, or a key in its CUTOFF.json),
+        it prints @@CONTAMINATED <entry> <keys> and records the entries as
+        contaminated_by: such predictions were made with knowledge of later history.
         --append freezes the scripts written since (a --more run) as the next batch. It
         refuses once anything was revealed, when the cutoff or revision differ, and when
         a frozen script changed: those would not be blind predictions.
@@ -48,6 +52,9 @@ import summarize  # noqa: E402
 
 FROZEN = "PREDICTIONS.json"
 KEY_RE = re.compile(r"\b(?:LPD|LPS|LPP|LRQA|LRCI|LPSA|COMMERCE|LRAC)-\d+\b")
+LESSONS = Path(__file__).resolve().parent.parent / "references" / "lessons.md"
+ENTRY_RE = re.compile(r"^## (L-\d+):", re.M)
+FROM_RE = re.compile(r"^- from:(.*)$", re.M)
 FLAG_RE = re.compile(r"\b(revert|regression|broke|breaks|broken|follow[- ]?up|NPE|again)\b", re.I)
 
 
@@ -97,6 +104,27 @@ def describe(folder, name, batch):
     }
 
 
+def contamination(folder):
+    """Catalog entries whose `- from:` line names this ticket or one of its fix keys."""
+    keys = {os.path.basename(os.path.abspath(folder))}
+    cutoff = os.path.join(folder, "CUTOFF.json")
+    if os.path.isfile(cutoff):
+        keys |= set(KEY_RE.findall(open(cutoff, encoding="utf-8").read()))
+    if not LESSONS.is_file():
+        return []
+    text = LESSONS.read_text(encoding="utf-8")
+    text = text[text.find("<!-- Entries start"):] if "<!-- Entries start" in text else text
+    found = []
+    heads = list(ENTRY_RE.finditer(text))
+    for i, head in enumerate(heads):
+        body = text[head.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        line = FROM_RE.search(body)
+        shared = sorted(keys & set(KEY_RE.findall(line.group(1)))) if line else []
+        if shared:
+            found.append({"entry": head.group(1), "keys": shared})
+    return found
+
+
 def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
@@ -144,6 +172,11 @@ def freeze(args):
     for name in new:
         record["scripts"][name] = describe(folder, name, batch)
     record.setdefault("batches", []).append({"batch": batch, "frozen_at": now(), "scripts": new})
+    tainted = contamination(folder)
+    if tainted:
+        record["contaminated_by"] = tainted
+        for t in tainted:
+            print(f"@@CONTAMINATED {t['entry']} {','.join(t['keys'])}")
     with open(target, "w", encoding="utf-8") as f:
         json.dump(record, f, indent=2)
     kinds = collections.Counter(
