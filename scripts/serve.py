@@ -99,7 +99,7 @@ def start_docker(root, port):
     name = ident(root)
     docker("rm", "-f", name)
     proc = docker(
-        "run", "-d", "--name", name, "--restart", "no",
+        "run", "-d", "--rm", "--name", name,
         "-p", f"127.0.0.1:{port}:80",
         "-v", f"{root}:/srv:ro",
         "-v", f"{CADDY_DIR}:/etc/caddy:ro",
