@@ -247,9 +247,15 @@ def decide(journeys, original, later):
                 + ": " + ", ".join(sorted({x for x, _, _ in unverified})) + "; rerun them there")
         decision = ("UNDECIDED", what + " (run.py records traces), so that a catch can be told from a coincidence")
     elif caught and not attributable:
-        decision = ("MISSED", "the ORIGINAL scripts that fail where the bug shows and pass where it does not ("
-                    + ", ".join(sorted({x for x, _, _ in coincidental})) + ") never failed on the request "
-                    "that shows the bug, in its state: their results match by coincidence")
+        def how(name):
+            b_ = closest.get(name, (None, False))[0]
+            if not b_:
+                return f"{name} (no request near it: coincidence)"
+            near = b_["level"] in ("request", "endpoint") and b_["outcome"] in [o for d in discs for o in d["bug"]]
+            return f"{name} ({LEVEL_TEXT[b_['level']]}{', same outcome: near miss' if near else ': coincidence'})"
+        decision = ("MISSED", "the ORIGINAL scripts that fail where the bug shows and pass where it does not never "
+                    "failed on the exact request that shows the bug, in its state: "
+                    + "; ".join(how(x) for x in sorted({x for x, _, _ in coincidental})))
         caught = []
     elif caught:
         caught = attributable
