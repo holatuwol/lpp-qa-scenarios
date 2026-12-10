@@ -18,6 +18,8 @@
  *
  * Run:    run.py {{this file}}; as a part, from a .py scenario: s.browser("{{this file}}", key=value)
  * Output: ends with one "@@RESULT <VERDICT> <reason>" line.
+ * Trace:  run()'s context and every context signed in with lr.login() are traced; pass any other
+ *         context to lr.trace(context, email). state({...}) for state the Publications probe cannot see.
  */
 
 const lr = await import(process.env.LR_BROWSER_LIB);

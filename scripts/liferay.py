@@ -8,6 +8,8 @@ Channels:
     Portal.server_admin_info()     version and hotfixes, as System Administration shows them
     browser(script, **env)         run a Playwright .mjs scenario part (scripts/browser/lr.mjs)
 
+Every request is traced while LR_TRACE names a file (run.py sets it): see traces.py.
+
 Scenario helpers (same output protocol as the Groovy template):
     with Scenario("LPP-12345") as s:
         s.step("1.1 Enable Publications")
@@ -30,6 +32,11 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import traces  # noqa: E402
+
+traces.install()
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(SCRIPTS_DIR)
@@ -203,7 +210,9 @@ class Portal:
                 f"{ns}script": script,
             },
         )
-        return parse_console(page)
+        ok, text = parse_console(page)
+        traces.record_output(text, "groovy")
+        return ok, text
 
     def groovy_file(self, path, args=None):
         with open(path, encoding="utf-8") as f:
@@ -531,9 +540,11 @@ def browser(script, portal=None, artifacts=None, timeout=600, **params):
     """
     env = browser_env(portal, artifacts or os.path.splitext(script)[0] + ".artifacts")
     env["LR_PARAMS"] = json.dumps(params)
+    traces.probe()
     proc = subprocess.run(
         ["node", script], env=env, capture_output=True, text=True, timeout=timeout
     )
+    traces.probe()
     output = (proc.stdout + proc.stderr).replace("@@RESULT", "@@PART")
     return proc.returncode, output
 
@@ -581,9 +592,18 @@ class Scenario:
     def check(self, what, expected, actual):
         ok = expected == actual
         print(f"@@CHECK {'PASS' if ok else 'FAIL'} {what} expected={expected} actual={actual}", flush=True)
+        traces.write({"k": "check", "ch": "py", "ok": ok, "what": str(what)[:200]})
         if not ok:
             self.failures.append(what)
         return ok
+
+    def state(self, **kv):
+        """State no probe can see, e.g. s.state(working=0) after a Groovy checkout of another
+        user (keys: publications=on|off, working=<ctCollectionId of the admin>,
+        working:<email>=<id>). Requests made after it are compared with this state."""
+        text = " ".join(f"{k}={v}" for k, v in kv.items())
+        print(f"@@STATE {text}", flush=True)
+        traces.write({"k": "state", "ch": "py", "kv": traces.parse_state(text)})
 
     def look(self, url, correct, broken):
         """For MANUAL_CHECK only: an end state a person should look at (no actions for them)."""

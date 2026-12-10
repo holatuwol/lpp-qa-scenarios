@@ -14,17 +14,28 @@ decide  The later ticket's own reproduce.* is the judge. For every label (runs/<
         An ORIGINAL script caught it when it failed (REPRODUCED) under a label where the
         bug was present and passed (NOT_REPRODUCED) under a contrast label: it tracks the
         bug. A script that fails under both does not track it.
+        Tracking alone can be a coincidence: the two portals differ in more than LATER's fix.
+        So the traces run.py records (traces.py) decide which requests show the bug: the
+        same request in the same state (who, Publications on, which publication the user
+        works in, the previewed publication's status) with another outcome under the bug.
+        A tracking script counts only when it made that request in that state, got the
+        bug's outcome, and a check of it failed on it.
         Decisions:
-          CAUGHT       some ORIGINAL script tracks the bug (named, with whether it was a
-                       frozen prediction or only coverage written with hindsight);
+          CAUGHT       some ORIGINAL script tracks the bug and observed the request that
+                       shows it (named, with whether it was a frozen prediction or only
+                       coverage written with hindsight);
           MISSED       the bug was present and no ORIGINAL script tracks it: none failed
-                       there, or each one that failed also fails under a contrast label;
+                       there, each one that failed also fails under a contrast label, or
+                       the ones that track it never observed the request (coincidence);
           UNDECIDED    the runs cannot tell yet; the reason says what to run: ORIGINAL's
                        scripts under a label where the bug was reproduced, a contrast
                        label, or --repeat for flaky verdicts;
           UNCONFIRMED  LATER's reproduce never reproduced the bug under any label, so
                        there is nothing to have missed yet (or the script is wrong).
-        Prints a Markdown table, writes it to --out, and ends with
+        The report also ranks every ORIGINAL script by how close it came to that request
+        (same request and state; same request, other state; same endpoint; same URL
+        family), with the state differences: the near misses.
+        Prints Markdown, writes it to --out, and ends with
         @@MISSED_DECISION <decision> <detail>.
 pending Lists the rows of <scenarios>/MISSED.tsv whose post-mortem is not done yet
         (no <journeys>/<from>/missed/<missed>/MISS.md):
@@ -35,6 +46,7 @@ Standard library only.
 
 import argparse
 import csv
+import json
 import os
 import re
 import sys
@@ -43,6 +55,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from compare import GOOD, BAD, load, summary  # noqa: E402
 from summarize import frozen_batches  # noqa: E402
+import traces  # noqa: E402
 
 RUNNABLE = (".groovy", ".py", ".mjs")
 
@@ -85,6 +98,77 @@ def resolve(journeys, name):
     return os.path.join(journeys, name), name
 
 
+LEVELS = ["family", "endpoint", "request", "same"]
+LEVEL_TEXT = {"same": "same request, same state", "request": "same request, other state",
+              "endpoint": "same endpoint, other query", "family": "same URL family"}
+
+
+def script_requests(folder, label, script):
+    """Requests of every recorded run of a script under a label (empty without traces)."""
+    base = os.path.join(folder, "runs", label)
+    path = os.path.join(base, script + ".json")
+    names = []
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            names = [r.get("trace") for r in json.load(f).get("runs", []) if r.get("trace")]
+    runs = [traces.requests(traces.load(os.path.join(base, n))) for n in names]
+    return [r for r in runs if r]
+
+
+def state_key(r):
+    return tuple(sorted(r["state"].items()))
+
+
+def discriminators(l_dir, repro, present, absent):
+    """The requests of LATER's reproduction that tell the bug from no bug: the same request
+    in the same state with another outcome under a label where it did not reproduce. Without
+    a traced contrast, the requests in its failing check windows that did not succeed."""
+    seen_present, seen_absent = {}, {}
+    for label in present:
+        for run in script_requests(l_dir, label, repro):
+            for r in run:
+                seen_present.setdefault((r["shape"], state_key(r)), (r, set()))[1].add(r["outcome"])
+    for label in absent:
+        for run in script_requests(l_dir, label, repro):
+            for r in run:
+                seen_absent.setdefault((r["shape"], state_key(r)), set()).add(r["outcome"])
+    found = []
+    for key, (r, outcomes) in seen_present.items():
+        if key in seen_absent and outcomes.isdisjoint(seen_absent[key]):
+            found.append({"shape": r["shape"], "state": r["state"], "family": r["family"],
+                          "bug": sorted(outcomes), "no_bug": sorted(seen_absent[key]), "how": "contrast"})
+    if not found:
+        for key, (r, outcomes) in seen_present.items():
+            if r["in_failing_window"] and not any(o.startswith("2") for o in outcomes):
+                found.append({"shape": r["shape"], "state": r["state"], "family": r["family"],
+                              "bug": sorted(outcomes), "no_bug": [], "how": "failing check"})
+    return found, bool(seen_present)
+
+
+def closeness(requests_, discs):
+    """The closest match of a script's requests to any discriminator, as a dict or None."""
+    best = None
+    for r in requests_:
+        for d in discs:
+            if r["shape"] == d["shape"]:
+                level = "same" if r["state"] == d["state"] else "request"
+            elif r["shape"].split("?")[0] == d["shape"].split("?")[0]:
+                level = "endpoint"
+            elif r["family"] == d["family"]:
+                level = "family"
+            else:
+                continue
+            observed = level == "same" and r["outcome"] in d["bug"] and r["in_failing_window"]
+            rank = (LEVELS.index(level), observed, r["in_failing_window"])
+            if best is None or rank > best["rank"]:
+                diff = [f"{k}: {r['state'].get(k)} (bug: {v})" for k, v in d["state"].items()
+                        if r["state"].get(k) != v]
+                best = {"rank": rank, "level": level, "observed": observed, "shape": r["shape"],
+                        "outcome": r["outcome"], "failing": r["in_failing_window"], "diff": diff,
+                        "disc": d["shape"]}
+    return best
+
+
 def decide(journeys, original, later):
     (o_dir, original), (l_dir, later) = resolve(journeys, original), resolve(journeys, later)
     if not os.path.isdir(o_dir) or not os.path.isdir(l_dir):
@@ -122,8 +206,49 @@ def decide(journeys, original, later):
                     caught.append((s, label, c))
                     break
 
+    present_labels = [l for l, _, _ in present] or later_only_present
+    absent_labels = absent + [l for l in per_label if per_label[l][0] == GOOD and l not in absent]
+    repro_name = next((s for lbl in per_label for s in load(l_dir, lbl)[1] if s.startswith("reproduce.")), None)
+    discs, later_traced = discriminators(l_dir, repro_name, present_labels, absent_labels) if repro_name else ([], False)
+    closest = {}
+    for script in sorted({s for _, (_, v) in per_label.items() for s in v}):
+        best = None
+        for label in present_labels:
+            for run in script_requests(o_dir, label, script):
+                c = closeness(run, discs)
+                if c and (best is None or c["rank"] > best["rank"]):
+                    best = dict(c, label=label)
+        traced = any(script_requests(o_dir, label, script) for label in present_labels)
+        closest[script] = (best, traced)
+
+    attributable, coincidental, unverified = [], [], []
+    for s_name, l, c in caught:
+        best, traced = closest.get(s_name, (None, False))
+        if not discs or not traced:
+            unverified.append((s_name, l, c))
+        elif best and best["observed"]:
+            attributable.append((s_name, l, c))
+        else:
+            coincidental.append((s_name, l, c))
+
     flaky_at_present = sorted({s for _, _, fl in present for s in fl})
-    if caught:
+    decision = None
+    if caught and not attributable and unverified:
+        what = ("LATER's reproduce has no trace that tells the bug from no bug: rerun it under "
+                + ", ".join(present_labels + absent_labels) if not discs else
+                "these ORIGINAL scripts track the bug but have no trace under " + ", ".join(present_labels)
+                + ": " + ", ".join(sorted({x for x, _, _ in unverified})) + "; rerun them there")
+        decision = ("UNDECIDED", what + " (run.py records traces), so that a catch can be told from a coincidence")
+    elif caught and not attributable:
+        decision = ("MISSED", "the ORIGINAL scripts that fail where the bug shows and pass where it does not ("
+                    + ", ".join(sorted({x for x, _, _ in coincidental})) + ") never failed on the request "
+                    "that shows the bug, in its state: their results match by coincidence")
+        caught = []
+    elif caught:
+        caught = attributable
+    if decision is not None:
+        pass
+    elif caught:
         names = sorted({s for s, _, _ in caught})
         detail = "; ".join(f"{s} ({kind_of_script(o_dir, s)}): fails under {l}, passes under {c}"
                            for s, l, c in caught)
@@ -164,6 +289,29 @@ def decide(journeys, original, later):
           f"{original} fix in hotfix | {later} fix in hotfix |", "|---|---|---|---|---|---|"]
     md += rows or ["| — | — | — | — | — | — |"]
     md += ["", f"**{decision[0]}**: {decision[1]}.", ""]
+    md += ["## The Request That Shows the Bug", ""]
+    if discs:
+        md += [f"From `{later}`'s reproduction traces ({discs[0]['how']}): the outcome under the bug, and without it.", "",
+               "| Request | State | With the bug | Without |", "|---|---|---|---|"]
+        md += [f"| `{d['shape']}` | {', '.join(f'{k} {v}' for k, v in d['state'].items())} | "
+               f"{', '.join(d['bug'])} | {', '.join(d['no_bug']) or '—'} |" for d in discs]
+    else:
+        md += [f"None yet: `{later}`'s reproduction has {'no failing request in its traces' if later_traced else 'no traces'}. "
+               "Rerun it with run.py under the labels above."]
+    md += ["", f"## Closest {original} Scripts", "",
+           f"How close each `{original}` script came to that request, under the labels where the bug showed.", "",
+           "| Script | Closest | Its request | Its outcome | In a failing check | State differences |",
+           "|---|---|---|---|---|---|"]
+    ranked = sorted(((s_name, b) for s_name, (b, _) in closest.items() if b), key=lambda x: x[1]["rank"], reverse=True)
+    for s_name, b in ranked[:15]:
+        md.append(f"| {s_name} | {LEVEL_TEXT[b['level']]}{' (observed it)' if b['observed'] else ''} | `{b['shape']}` | "
+                  f"{b['outcome']} | {'yes' if b['failing'] else 'no'} | {'; '.join(b['diff']) or '—'} |")
+    untraced = sorted(s_name for s_name, (_, t) in closest.items() if not t)
+    if not ranked:
+        md.append("| — | no request close to it | | | | |")
+    if untraced:
+        md += ["", f"No trace under {', '.join(present_labels) or 'any label'} for: {', '.join(untraced)}."]
+    md.append("")
     return decision, "\n".join(md)
 
 

@@ -10,6 +10,12 @@
 //   @@CONSOLE <type> <text>          browser console errors and uncaught page errors
 //   @@NET <status|FAILED> <method> <url>   failed requests and responses >= 400
 //   @@SHOT <file>                    screenshot saved in LR_ARTIFACTS
+//   @@STATE key=value ...            optional: state no probe can see (see traces.py)
+//
+// While LR_TRACE names a file, every final response a traced context receives (redirects
+// folded into the request that started them), every check and every state() is appended
+// to it as JSON lines, for traces.py. run()'s context is traced, and so is every context
+// that signs in through login(); call trace(context) for any other context.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,8 +40,78 @@ export function params() {
 
 const LOGIN_NS = '_com_liferay_login_web_portlet_LoginPortlet_';
 
+const TRACE = process.env.LR_TRACE || '';
+const traced = new WeakMap();
+const STATIC = /(\/combo\?|\/o\/frontend-|\/o\/js[_/]|\.js(\?|$)|\.woff2?(\?|$)|\.ttf(\?|$)|\.map(\?|$))/;
+
+export function traceEvent(event) {
+	if (!TRACE) {
+		return;
+	}
+	try {
+		fs.appendFileSync(TRACE, JSON.stringify({ ...event, t: Date.now() }) + '\n');
+	}
+	catch (error) {
+		// tracing never breaks a scenario
+	}
+}
+
+function localUrl(url) {
+	try {
+		const u = new globalThis.URL(url);
+		return u.pathname + u.search;
+	}
+	catch (error) {
+		return url;
+	}
+}
+
+// Record every final response of a browser context, as the user it signed in as.
+export function trace(context, who = 'guest') {
+	if (traced.has(context)) {
+		traced.get(context).who = who === 'guest' ? traced.get(context).who : who;
+		return context;
+	}
+	const info = { who };
+	traced.set(context, info);
+	context.on('response', (response) => {
+		const request = response.request();
+		const status = response.status();
+		if (status >= 300 && status < 400) {
+			return;
+		}
+		if (['script', 'font', 'media', 'websocket', 'eventsource', 'manifest'].includes(request.resourceType()) || STATIC.test(request.url())) {
+			return;
+		}
+		let first = request;
+		while (first.redirectedFrom()) {
+			first = first.redirectedFrom();
+		}
+		const headers = response.headers();
+		traceEvent({
+			k: 'req', ch: 'browser', m: request.method(), url: localUrl(first.url()),
+			final: first === request ? null : localUrl(request.url()), status,
+			ct: (headers['content-type'] || '').split(';')[0].trim(), who: info.who,
+		});
+	});
+	context.on('requestfailed', (request) => {
+		if (request.resourceType() === 'script' || STATIC.test(request.url())) {
+			return;
+		}
+		traceEvent({ k: 'req', ch: 'browser', m: request.method(), url: localUrl(request.url()), status: 'FAILED', ct: '', who: info.who });
+	});
+	return context;
+}
+
+export function state(kv) {
+	const text = Object.entries(kv).map(([k, v]) => `${k}=${v}`).join(' ');
+	console.log(`@@STATE ${text}`);
+	traceEvent({ k: 'state', ch: 'browser', kv: Object.fromEntries(Object.entries(kv).map(([k, v]) => [k, String(v)])) });
+}
+
 // Sign in through the real login form. Use for any user (pass email/password).
 export async function login(page, email = USER, password = PASSWORD) {
+	trace(page.context(), email);
 	await page.goto(`${URL}/c/portal/login`, { waitUntil: 'domcontentloaded' });
 	await page.locator(`#${LOGIN_NS}login`).first().fill(email);
 	await page.locator(`#${LOGIN_NS}password`).first().fill(password);
@@ -117,6 +193,7 @@ export async function run(key, body, { signIn = true, locale = 'en-US', headless
 	const check = (what, expected, actual) => {
 		const pass = JSON.stringify(expected) === JSON.stringify(actual);
 		console.log(`@@CHECK ${pass ? 'PASS' : 'FAIL'} ${what} expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`);
+		traceEvent({ k: 'check', ch: 'browser', ok: pass, what: String(what).slice(0, 200) });
 		if (!pass) {
 			failures.push(what);
 		}
@@ -131,6 +208,7 @@ export async function run(key, body, { signIn = true, locale = 'en-US', headless
 
 	const browser = await chromium.launch({ headless });
 	const context = await browser.newContext({ locale, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 1000 } });
+	trace(context);
 	const page = await context.newPage();
 
 	page.on('console', (message) => {
@@ -162,7 +240,7 @@ export async function run(key, body, { signIn = true, locale = 'en-US', headless
 
 	const ctx = {
 		URL, browser, check, cleanups, consoleErrors, context, images, login, look, networkErrors, note,
-		page, params: params(), runId, saveHtml, settle, shot, step, verdict,
+		page, params: params(), runId, saveHtml, settle, shot, state, step, trace, verdict,
 		goto: async (p, opts = {}) => {
 			const response = await page.goto(p.startsWith('http') ? p : URL + p, { waitUntil: 'domcontentloaded', ...opts });
 			await settle(page);

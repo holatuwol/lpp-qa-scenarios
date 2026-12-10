@@ -26,6 +26,9 @@ and log files, and ENV.json (portal version, installed patches as System Adminis
 each installed hotfix fixes (hotfix.py), whether the fix keys in FIX.json are among them, and fingerprints
 of the classes and JSPs listed in <script dir>/FIX.json). compare.py diffs two
 labels. --repeat N runs every script N times, to tell flaky from stable results.
+Every run also writes a trace next to its output (<name>[.N].trace.jsonl): the
+requests the script made, through any channel, with their status and who made them,
+snapshots of the Publications state, and the checks (see traces.py; missed.py reads it).
 
 --cleanup sets what scripts do with the data they create (LR_CLEANUP for .py and
 .mjs, CLEANUP_MODE for .groovy). Kept data is listed in <script dir>/KEPT.tsv;
@@ -50,6 +53,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hotfix  # noqa: E402
 import liferay  # noqa: E402
+import traces  # noqa: E402
 
 RUNNABLE = (".groovy", ".py", ".mjs")
 
@@ -231,6 +235,7 @@ def main():
     parser.add_argument("scripts", nargs="+")
     args = parser.parse_args()
     os.environ["LR_CLEANUP"] = args.cleanup
+    os.environ.update({"LIFERAY_URL": args.url, "LIFERAY_USER": args.user, "LIFERAY_PASSWORD": args.password})
 
     portal = liferay.Portal(args.url, args.user, args.password, args.timeout)
     try:
@@ -253,6 +258,14 @@ def main():
         for n in range(1, args.repeat + 1):
             print(f"===== {path}" + (f" (run {n}/{args.repeat})" if args.repeat > 1 else ""), flush=True)
             started = time.time()
+            suffix = f".{n}" if args.repeat > 1 else ""
+            out_base = os.path.join(label_dir, name + suffix) if label_dir else path
+            trace_file = out_base + ".trace.jsonl"
+            if os.path.exists(trace_file):
+                os.remove(trace_file)
+            os.environ[traces.ENV] = trace_file
+            traces.write({"k": "start", "admin": args.user, "script": name, "label": args.label})
+            traces.probe()
             try:
                 code, text, entries = run_once(portal, path, args)
             except liferay.ConsoleDisabled as e:
@@ -263,6 +276,9 @@ def main():
                 return 2
             except subprocess.TimeoutExpired:
                 code, text, entries = 1, f"@@RESULT ERROR timed out after {args.timeout}s", []
+            finally:
+                traces.probe()
+                os.environ.pop(traces.ENV, None)
 
             results = re.findall(r"^@@RESULT\s+(\S+)\s*(.*)$", text, re.M)
             verdict, reason = results[-1] if results else ("MISSING", "")
@@ -275,9 +291,6 @@ def main():
             print(f"@@VERDICT {path} {verdict}", flush=True)
 
             record_kept(script_dir, name, text, portal.url)
-
-            suffix = f".{n}" if args.repeat > 1 else ""
-            out_base = os.path.join(label_dir, name + suffix) if label_dir else path
             with open(out_base + ".out.txt", "w", encoding="utf-8") as f:
                 f.write(text + "\n")
             if entries:
@@ -293,6 +306,7 @@ def main():
                 "log": sorted({liferay.log_signature(e) for e in entries if re.match(r"^\d{4}-", e)}),
                 "console": console,
                 "net": net,
+                "trace": os.path.basename(trace_file),
             })
         if label_dir:
             record = {"script": name, "label": args.label, "url": portal.url,

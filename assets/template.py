@@ -18,6 +18,8 @@ Decided by:       {{the exact check that tells the two apart}}
 
 Run:    run.py {{this file}}   (the runner puts scripts/liferay.py on the path)
 Output: ends with one "@@RESULT <VERDICT> <reason>" line.
+Trace:  send HTTP only through urllib or liferay.Portal, so run.py traces every request;
+        s.state(key=value) for state the Publications probe cannot see (SKILL.md, "Writing Scripts").
 """
 
 import liferay
