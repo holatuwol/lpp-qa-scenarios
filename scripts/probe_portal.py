@@ -7,7 +7,8 @@ Usage:
 Prints one JSON object: portal version and build, the version and hotfixes shown on
 Control Panel > System Administration, Groovy and Java versions, which
 channels work (script console, headless REST with Basic auth, JSON-WS, browser),
-the portal log location, and, with --source, the source checkout's branch, commit
+the portal log location, the installed hotfixes' metadata (hotfix.py: the issues each
+hotfix fixes, read through the script console from the hotfix archives), and, with --source, the source checkout's branch, commit
 and commit date, to compare with the portal version.
 Exit codes: 0 probed, 2 the portal could not be reached or sign-in failed.
 Standard library only.
@@ -22,6 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import hotfix  # noqa: E402
 import liferay  # noqa: E402
 
 
@@ -77,6 +79,9 @@ def main():
     # quote in reports. Read from the page, so it is recorded without the console too.
     report["system_admin"] = portal.server_admin_info()
     report["label"] = suggested_label(report["system_admin"])
+    # Which issues the installed hotfixes fix: hotfix.json in the archives the patching
+    # tool keeps, read by the portal itself. Its API does not expose the list.
+    report["hotfixes"] = hotfix.installed(portal, report["system_admin"].get("patches"))
 
     status, body = portal.rest("GET", "/o/headless-admin-user/v1.0/my-user-account")
     report["channels"]["headless"] = status == 200

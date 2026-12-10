@@ -22,7 +22,8 @@ For every script the runner:
 
 With --label NAME, results go to <script dir>/runs/NAME/: per script <name>.json
 (verdict, checks, normalized log/console/network signatures, per run), its output
-and log files, and ENV.json (portal version, installed patches as System Administration shows them, and fingerprints
+and log files, and ENV.json (portal version, installed patches as System Administration shows them, the issues
+each installed hotfix fixes (hotfix.py), whether the fix keys in FIX.json are among them, and fingerprints
 of the classes and JSPs listed in <script dir>/FIX.json). compare.py diffs two
 labels. --repeat N runs every script N times, to tell flaky from stable results.
 
@@ -47,6 +48,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import hotfix  # noqa: E402
 import liferay  # noqa: E402
 
 RUNNABLE = (".groovy", ".py", ".mjs")
@@ -200,11 +202,15 @@ def record_env(portal, script_dir, label_dir):
     except Exception as e:  # noqa: BLE001
         env["portal_error"] = str(e)[:300]
     env["system_admin"] = portal.server_admin_info()
+    env["hotfixes"] = hotfix.installed(portal, env["system_admin"].get("patches"))
     fix_file = os.path.join(script_dir, "FIX.json")
     if os.path.isfile(fix_file):
         with open(fix_file, encoding="utf-8") as f:
             fix = json.load(f)
         env["fingerprints"] = portal.fingerprints(fix.get("classes", []), fix.get("jsps", []))
+        keys = hotfix.fix_keys(fix)
+        if keys:
+            env["fix_keys"] = hotfix.key_status(env["hotfixes"], keys)
     with open(env_file, "w", encoding="utf-8") as f:
         json.dump(env, f, indent=2)
 

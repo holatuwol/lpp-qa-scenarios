@@ -141,7 +141,13 @@ def env_line(env):
     sa = env.get("system_admin") or {}
     release = sa.get("releaseInfo") or p.get("releaseInfo") or env.get("portal_error", "?")
     patches = sa.get("patches") if "releaseInfo" in sa else p.get("patches")
-    return f"{env.get('url', '?')} · {release} · 🔧 {', '.join(patches or []) or 'no hotfix'}"
+    line = f"{env.get('url', '?')} · {release} · 🔧 {', '.join(patches or []) or 'no hotfix'}"
+    # Whether the installed hotfix lists the fix (hotfix.json "fixed-issues", via hotfix.py).
+    marks = {"listed": "✅ listed", "not listed": "❌ not listed", "unknown": "❔ unknown"}
+    keys = env.get("fix_keys") or {}
+    if keys:
+        line += " · " + ", ".join(f"{k} {marks.get(v, v)}" for k, v in keys.items())
+    return line
 
 
 def main():

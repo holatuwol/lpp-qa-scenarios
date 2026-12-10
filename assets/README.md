@@ -83,6 +83,8 @@ The choice is recorded in `SOURCE.json` and reused by every later run and sessio
 - for a reveal (scored mode, after the freeze), it fetches the later commits that touch the fix's files or mention its key, from the public repository's main branch. Commits that exist only on release branches are missed, and the score says so.
 - the tag says nothing about hotfixes: whether the portal has the fix comes from its hotfixes and the fingerprints of the running code, as always.
 
+**Which hotfix has which fix.** Each hotfix archive lists the issues it fixes (`fixed-issues` in its `hotfix.json`). The portal does not show that list anywhere, so the skill has the portal read it from its own hotfix archives, through the script console, and records it with every run. `COMPARE` headers show it per portal (`LPD-83318 ✅ listed`). Hotfixes name the fix tickets (LPD), rarely the LPP itself. To check by hand: `python3 -I $S/hotfix.py LPD-83318`.
+
 **Removing a clone.** Delete its folder, and `qa/journeys/SOURCE.json` if it points there; the next run asks again.
 
 ## Prediction Modes
@@ -161,6 +163,7 @@ The skill runs these itself. They are listed here for a quick look by hand, from
 
 ```bash
 python3 -I $S/probe_portal.py                          # portal version, hotfixes, label, channels
+python3 -I $S/hotfix.py LPD-12345                      # is a fix listed in the installed hotfix?
 python3 -I $S/source.py locate                         # the Liferay source in use, or hints to choose a tag
 python3 -I $S/summarize.py --existing qa/journeys/KEY  # a ticket's scripts, batches, next numbers
 python3 -I $S/run.py --label LABEL qa/journeys/KEY     # run a ticket's scripts against the portal
