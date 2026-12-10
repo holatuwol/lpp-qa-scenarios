@@ -15,9 +15,10 @@ Recording (automatic while LR_TRACE names a file; run.py sets it per script and 
 
 Reading:
   load(path) -> events; requests(events) -> one dict per request with its shape (method,
-  path with ids, UUIDs and run ids replaced, sorted query names), its state features
-  (who, publications, working, preview), its outcome class, and whether it lies in the
-  window of a failing check (between the previous check and a failing one).
+  path with ids, UUIDs, run ids and, under /documents, /web, /group, /image and /user,
+  names replaced, sorted query names), its state features (who, publications, working,
+  preview), its outcome class, and whether a failing check covers it (it came after the
+  previous failing check and before this one).
 
 Standard library only.
 """
@@ -219,10 +220,10 @@ def _segment(seg, root, index):
         return "<n>" + ext_part
     if UUID.match(stem):
         return "<uuid>" + ext_part
-    if RUN_ID.search(seg):
-        return "<run>" + ext_part
     if root in NAMED_ROOTS and index > 0 and seg not in KEYWORDS:
         return "<w>" + ext_part
+    if RUN_ID.search(seg):
+        return "<run>" + ext_part
     return seg
 
 
@@ -282,11 +283,13 @@ def requests(events, admin=None):
             r["in_failing_window"] = False
             result.append(r)
             window.append(r)
-        elif k == "check":
-            if not e.get("ok"):
-                for r in window:
-                    r["in_failing_window"] = True
-                    r.setdefault("failing_checks", []).append(e.get("what"))
+        elif k == "check" and not e.get("ok"):
+            # A failing check covers every request since the previous failing check: scripts
+            # often make a passing check (e.g. "the image element exists") between the request
+            # and the check that fails on it.
+            for r in window:
+                r["in_failing_window"] = True
+                r.setdefault("failing_checks", []).append(e.get("what"))
             window = []
     return result
 

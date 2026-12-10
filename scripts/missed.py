@@ -123,11 +123,14 @@ def discriminators(l_dir, repro, present, absent):
     """The requests of LATER's reproduction that tell the bug from no bug: the same request
     in the same state with another outcome under a label where it did not reproduce. Without
     a traced contrast, the requests in its failing check windows that did not succeed."""
-    seen_present, seen_absent = {}, {}
+    seen_present, seen_absent, failing = {}, {}, {}
     for label in present:
         for run in script_requests(l_dir, label, repro):
             for r in run:
-                seen_present.setdefault((r["shape"], state_key(r)), (r, set()))[1].add(r["outcome"])
+                key = (r["shape"], state_key(r))
+                seen_present.setdefault(key, (r, set()))[1].add(r["outcome"])
+                if r["in_failing_window"] and r["outcome"][0] in "45":
+                    failing.setdefault(key, (r, set()))[1].add(r["outcome"])
     for label in absent:
         for run in script_requests(l_dir, label, repro):
             for r in run:
@@ -138,10 +141,9 @@ def discriminators(l_dir, repro, present, absent):
             found.append({"shape": r["shape"], "state": r["state"], "family": r["family"],
                           "bug": sorted(outcomes), "no_bug": sorted(seen_absent[key]), "how": "contrast"})
     if not found:
-        for key, (r, outcomes) in seen_present.items():
-            if r["in_failing_window"] and not any(o.startswith("2") for o in outcomes):
-                found.append({"shape": r["shape"], "state": r["state"], "family": r["family"],
-                              "bug": sorted(outcomes), "no_bug": [], "how": "failing check"})
+        for key, (r, outcomes) in failing.items():
+            found.append({"shape": r["shape"], "state": r["state"], "family": r["family"],
+                          "bug": sorted(outcomes), "no_bug": [], "how": "failing check, no contrast yet"})
     return found, bool(seen_present)
 
 
@@ -159,7 +161,7 @@ def closeness(requests_, discs):
             else:
                 continue
             observed = level == "same" and r["outcome"] in d["bug"] and r["in_failing_window"]
-            rank = (LEVELS.index(level), observed, r["in_failing_window"])
+            rank = (observed, LEVELS.index(level), r["outcome"] in d["bug"], r["in_failing_window"])
             if best is None or rank > best["rank"]:
                 diff = [f"{k}: {r['state'].get(k)} (bug: {v})" for k, v in d["state"].items()
                         if r["state"].get(k) != v]
@@ -210,14 +212,19 @@ def decide(journeys, original, later):
     absent_labels = absent + [l for l in per_label if per_label[l][0] == GOOD and l not in absent]
     repro_name = next((s for lbl in per_label for s in load(l_dir, lbl)[1] if s.startswith("reproduce.")), None)
     discs, later_traced = discriminators(l_dir, repro_name, present_labels, absent_labels) if repro_name else ([], False)
-    closest = {}
+    closest, per_disc = {}, {d["shape"]: [] for d in discs}
     for script in sorted({s for _, (_, v) in per_label.items() for s in v}):
-        best = None
+        best, best_per = None, {}
         for label in present_labels:
             for run in script_requests(o_dir, label, script):
-                c = closeness(run, discs)
-                if c and (best is None or c["rank"] > best["rank"]):
-                    best = dict(c, label=label)
+                for d in discs:
+                    c = closeness(run, [d])
+                    if c and (d["shape"] not in best_per or c["rank"] > best_per[d["shape"]]["rank"]):
+                        best_per[d["shape"]] = dict(c, label=label)
+        for shape_, c in best_per.items():
+            per_disc[shape_].append((script, c))
+            if best is None or c["rank"] > best["rank"]:
+                best = c
         traced = any(script_requests(o_dir, label, script) for label in present_labels)
         closest[script] = (best, traced)
 
@@ -299,16 +306,20 @@ def decide(journeys, original, later):
         md += [f"None yet: `{later}`'s reproduction has {'no failing request in its traces' if later_traced else 'no traces'}. "
                "Rerun it with run.py under the labels above."]
     md += ["", f"## Closest {original} Scripts", "",
-           f"How close each `{original}` script came to that request, under the labels where the bug showed.", "",
-           "| Script | Closest | Its request | Its outcome | In a failing check | State differences |",
-           "|---|---|---|---|---|---|"]
-    ranked = sorted(((s_name, b) for s_name, (b, _) in closest.items() if b), key=lambda x: x[1]["rank"], reverse=True)
-    for s_name, b in ranked[:15]:
-        md.append(f"| {s_name} | {LEVEL_TEXT[b['level']]}{' (observed it)' if b['observed'] else ''} | `{b['shape']}` | "
-                  f"{b['outcome']} | {'yes' if b['failing'] else 'no'} | {'; '.join(b['diff']) or '—'} |")
+           f"For each request that shows the bug, the `{original}` scripts whose requests came closest to it, "
+           "under the labels where the bug showed, ranked: observed it, then how close, then whether they got "
+           "the bug's outcome, then whether a failing check covered it."]
+    for d in discs:
+        ranked = sorted(per_disc[d["shape"]], key=lambda x: x[1]["rank"], reverse=True)
+        md += ["", f"### `{d['shape']}`", "",
+               "| Script | Closest | Its request | Its outcome | In a failing check | State differences |",
+               "|---|---|---|---|---|---|"]
+        for s_name, b in ranked[:10]:
+            md.append(f"| {s_name} | {LEVEL_TEXT[b['level']]}{' (observed it)' if b['observed'] else ''} | `{b['shape']}` | "
+                      f"{b['outcome']} | {'yes' if b['failing'] else 'no'} | {'; '.join(b['diff']) or '—'} |")
+        if not ranked:
+            md.append("| — | no request close to it | | | | |")
     untraced = sorted(s_name for s_name, (_, t) in closest.items() if not t)
-    if not ranked:
-        md.append("| — | no request close to it | | | | |")
     if untraced:
         md += ["", f"No trace under {', '.join(present_labels) or 'any label'} for: {', '.join(untraced)}."]
     md.append("")
