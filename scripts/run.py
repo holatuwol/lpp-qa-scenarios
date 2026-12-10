@@ -99,13 +99,32 @@ def run_node(portal, path, timeout):
     return proc.returncode, proc.stdout + proc.stderr
 
 
-def script_sha(path):
-    """Hash of the script and the *.part.* helpers next to it, to detect edits between labels."""
-    digest = hashlib.sha256()
+PART_REF = re.compile(r"""["']([\w.-]+\.part\.(?:groovy|mjs|py))["']""")
+
+
+def script_files(path):
+    """{file name: sha256[:12]} of the script and the *.part.* helpers it uses, followed
+    through the helpers that name other helpers. Helpers it does not name are left out,
+    so adding a helper for another script does not look like an edit to this one."""
     folder = os.path.dirname(os.path.abspath(path))
-    for name in [os.path.basename(path)] + sorted(n for n in os.listdir(folder) if ".part." in n and n.endswith(RUNNABLE)):
-        with open(os.path.join(folder, name), "rb") as f:
-            digest.update(name.encode() + b"\0" + f.read())
+    files, todo = {}, [os.path.basename(path)]
+    while todo:
+        name = todo.pop()
+        full = os.path.join(folder, name)
+        if name in files or not os.path.isfile(full):
+            continue
+        with open(full, "rb") as f:
+            data = f.read()
+        files[name] = hashlib.sha256(data).hexdigest()[:12]
+        todo += PART_REF.findall(data.decode("utf-8", "replace"))
+    return files
+
+
+def script_sha(path):
+    """One hash of script_files(path), to detect edits between labels."""
+    digest = hashlib.sha256()
+    for name, sha in sorted(script_files(path).items()):
+        digest.update(f"{name}\0{sha}\n".encode())
     return digest.hexdigest()[:12]
 
 
@@ -271,7 +290,7 @@ def main():
             })
         if label_dir:
             record = {"script": name, "label": args.label, "url": portal.url,
-                      "sha": script_sha(path), "runs": runs}
+                      "sha": script_sha(path), "files": script_files(path), "runs": runs}
             with open(os.path.join(label_dir, name + ".json"), "w", encoding="utf-8") as f:
                 json.dump(record, f, indent=2)
     return status

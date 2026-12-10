@@ -49,7 +49,7 @@ def load(dir_, label):
         if name.endswith(".json") and name != "ENV.json":
             data = json.load(open(os.path.join(base, name), encoding="utf-8"))
             scripts[data["script"]] = data["runs"]
-            shas[data["script"]] = data.get("sha")
+            shas[data["script"]] = (data.get("sha"), data.get("files"))
     env["_shas"] = shas
     return env, scripts
 
@@ -162,10 +162,19 @@ def main():
                 alarm = True
             md.append(f"| {script} | {b} | {a} | **{result}** |" if result in ("REGRESSION", "NOT_FIXED", "STILL_OPEN", "NO_BASELINE", "FLAKY", "MANUAL_CHECK") else f"| {script} | {b} | {a} | {result} |")
             lines = []
-            b_sha, a_sha = b_env["_shas"].get(script), a_env["_shas"].get(script)
-            if b_sha and a_sha and b_sha != a_sha:
-                alarm = True
-                lines.append("- **the script or its parts changed between the runs: rerun both labels before trusting this row**")
+            (b_sha, b_files), (a_sha, a_files) = (b_env["_shas"].get(script) or (None, None),
+                                                  a_env["_shas"].get(script) or (None, None))
+            if b_files is not None and a_files is not None:
+                edited = sorted(n for n in set(b_files) | set(a_files) if b_files.get(n) != a_files.get(n))
+                if edited:
+                    alarm = True
+                    lines.append("- **the script or its helpers changed between the runs: "
+                                 + ", ".join(f"`{n}`" for n in edited) + "; rerun both labels before trusting this row**")
+            elif b_sha and a_sha and b_sha != a_sha:
+                # Runs recorded before per-file hashes hashed every helper in the folder, so
+                # a helper added for another script also changes this hash.
+                lines.append("- fingerprint differs (older run format, which also changes when any "
+                             "helper is added to the folder): compare the files by hand, or rerun both labels")
             flips = check_flips(b_runs, a_runs)
             if flips:
                 lines.append("- checks that changed: " + "; ".join(flips))
