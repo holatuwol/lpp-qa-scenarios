@@ -20,9 +20,12 @@ Start Claude Code in the repository (the folder that holds `qa/`) and say what y
 | Only write scripts | "Use lpp-qa-scenarios --no-run" (tickets that already have scripts are left alone). |
 | Score the predictions | "Use lpp-qa-scenarios to freeze and reveal LPP-12345 and score the predictions." |
 | Browse the results | "Start the qa/journeys results server." |
+| Use a Liferay source you already have | "Use lpp-qa-scenarios with the source at ~/dev/projects/liferay-portal-ee" (or pass `--source <path>`). |
+| Clone the source for a release | "Use lpp-qa-scenarios with a clone of tag 2025.q1.15" (or pass `--tag 2025.q1.15`). |
+| See which source is in use | "Which Liferay source is lpp-qa-scenarios using?" |
 | Remove the test data the scripts kept | "Use lpp-qa-scenarios to clean up the data kept for LPP-12345." |
 
-The skill reads the state from the files below, so a new session needs no other context. Before it changes anything it asks the questions that matter: the prediction mode, what to do with test data, and whether to run against a portal that is not local.
+The skill reads the state from the files below, so a new session needs no other context. Before it changes anything it asks the questions that matter: the prediction mode, what to do with test data, whether to run against a portal that is not local, and, the first time outside a Liferay source checkout, where the source is (see "Liferay Source").
 
 ## Where Things Are
 
@@ -31,6 +34,7 @@ qa/scenarios/<KEY>.json          the Jira exports (input; never edited)
 qa/journeys/
   README.md                      this file
   ENV.json                       the last probe: portal URL, version and hotfixes, channels
+  SOURCE.json                    the Liferay source the skill reads (a checkout, or a shallow clone of a tag)
   SUMMARY.md                     one row per script across tickets; regressions and new bugs first
   SCENARIOS.md                   every scenario under test, in plain words
   <KEY>/
@@ -46,6 +50,40 @@ qa/journeys/
     PREDICTIONS.json             frozen predictions (scored mode); HINDSIGHT.md: what happened later
     KEPT.tsv                     test data left in the portal, for cleanup
 ```
+
+## Liferay Source
+
+The skill reads Liferay's source to write scripts against APIs that exist in the version under test, and to analyze each fix: what it changed, what reaches it, and where the same bug may still live. Running existing scripts does not need it; writing new ones and revealing (scored mode) do.
+
+**Where it comes from.** The first source found wins:
+
+1. the current directory, when it is a liferay-portal checkout (it has `portal-kernel/` and `modules/apps/`): the code you are working on always wins;
+2. the source recorded in `qa/journeys/SOURCE.json` by an earlier run;
+3. the folder in `$LIFERAY_PORTAL_SRC`;
+4. `~/dev/projects/liferay-portal-ee` (preferred of the two usual checkouts: it has every fix, including EE-only ones);
+5. `~/dev/projects/liferay-portal`.
+
+Keep your checkouts at those two paths so the skill finds them without asking when it runs outside one.
+
+The skill never checks out, switches, pulls or edits a checkout it did not clone. When yours is on another version than the portal, it reads the portal's version from its release tag (`git show 2025.q1.14:<path>`) without touching your working tree, or offers a shallow clone of that tag when your checkout does not have it. When your checkout lacks a fix's commits, it asks you to fetch them, or to let it add them under `refs/lpp/`.
+
+When none of these exists, the skill asks you to choose:
+
+- **A checkout you already have:** give its path. Best on the version the portal runs.
+- **A shallow clone of a release tag** (recommended when you have none): it suggests the tag of the version the portal runs (from Control Panel > System Administration, such as `2025.q1.14`) or of your Liferay workspace's product. It clones only that tag of `liferay/liferay-portal-ee` (about 2 GB, a minute or two) into `~/.cache/lpp-qa-scenarios/liferay-portal-ee-<tag>`, unless you name another folder.
+- **No source:** the scripts are written against long-standing APIs only, unchecked, and there is no fix analysis or reveal. Reports say so.
+
+The choice is recorded in `SOURCE.json` and reused by every later run and session outside a checkout. To use another source while running inside a checkout, name it for that run ("… with the source at <path>"). One clone serves every ticket on that version. When the portal moves to another quarterly release, ask for a clone of the new tag if new scripts should be written against it; scripts that already exist are simply run again.
+
+**What it needs.** SSH access to `git@github.com:liferay/liferay-portal-ee.git` for the clone, and the GitHub CLI signed in (`gh auth status`) to find fix commits.
+
+**What a shallow clone lacks, and how the skill makes up for it.** It holds the tag's code but no history, so:
+
+- before analyzing a fix, the skill finds the fix's commits by ticket key in the public `liferay/liferay-portal` (where master commits keep the same ids) and fetches just those, with their parents. A fix that exists only in EE cannot be found that way: the skill asks you for its commit ids.
+- for a reveal (scored mode, after the freeze), it fetches the later commits that touch the fix's files or mention its key, from the public repository's main branch. Commits that exist only on release branches are missed, and the score says so.
+- the tag says nothing about hotfixes: whether the portal has the fix comes from its hotfixes and the fingerprints of the running code, as always.
+
+**Removing a clone.** Delete its folder, and `qa/journeys/SOURCE.json` if it points there; the next run asks again.
 
 ## Prediction Modes
 
@@ -113,6 +151,7 @@ The skill runs these itself. They are listed here for a quick look by hand, from
 
 ```bash
 python3 -I $S/probe_portal.py                          # portal version, hotfixes, label, channels
+python3 -I $S/source.py locate                         # the Liferay source in use, or hints to choose a tag
 python3 -I $S/summarize.py --existing qa/journeys/KEY  # a ticket's scripts, batches, next numbers
 python3 -I $S/run.py --label LABEL qa/journeys/KEY     # run a ticket's scripts against the portal
 python3 -I $S/compare.py --before A --after B [--versions] --out qa/journeys/KEY/COMPARE-B.md qa/journeys/KEY
