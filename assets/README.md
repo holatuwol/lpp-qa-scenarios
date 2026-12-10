@@ -70,6 +70,37 @@ Say a ticket has runs on `2025.q1.14-hotfix-661` (without the fix) and `2025.q1.
 3. It compares with the **latest earlier label** only, here hotfix-670, and writes `COMPARE-2025.q1.14-hotfix-680.md`. Both portals should have the fix, so it is a **version comparison** (`compare.py --versions`): "did the new hotfix change anything?", not "did the fix work?". `REPORT.md` gets a row in `## Version Runs`; earlier comparisons stay as they are.
 4. To see the whole effect of the fix as shipped in the new hotfix, ask for a comparison with the label without the fix as well (hotfix-661 here).
 
+### Reading a comparison
+
+The Before and After columns show each label's verdict: ✅ passed, ❌ bug observed, 🎲 flaky, 👀 needs a manual check, ⚠️ error, — not run under that label. The Outcome column names what changed, in **bold** when it needs a look.
+
+Without the fix → with it (the first comparison):
+
+| Script | Expected | Needs a look |
+|---|---|---|
+| `reproduce` | `FIXED` | **`NOT_FIXED`**; **`NO_BASELINE`** (did not reproduce without the fix, so it proves nothing) |
+| `related-*` | `UNCHANGED` (works in both), `ALSO_FIXED` (the fix covers it too) | **`STILL_OPEN`** (a candidate new bug), **`REGRESSION`** |
+| `regression-*` | `OK` | **`REGRESSION`**; `PRE_EXISTING` (broken in both) |
+
+One fixed version → another (`--versions`, e.g. hotfix-670 → hotfix-680):
+
+| Script | Nothing changed | The new version changed it |
+|---|---|---|
+| `reproduce` | `STILL_FIXED` | **`REGRESSION`**: the bug is back |
+| `related-*` still open | **`STILL_OPEN`** | `ALSO_FIXED`: the new version fixed that variant |
+| `related-*` working | `UNCHANGED` | **`REGRESSION`** |
+| `regression-*` already broken | `PRE_EXISTING` | `CHANGED`: the new version repaired it |
+| `regression-*` working | `OK` | **`REGRESSION`**: a new break |
+
+Any kind can also be **`FLAKY`** (repeats disagree), **`MANUAL_CHECK`**, `ERROR`, or `NOT_COMPARED` (run under one label only).
+
+The header shows both portals (⬅️ ➡️) with their hotfixes (🔧), and a 🧬 line on the fix's code:
+
+- without the fix → with it: 🧬 names the changed classes that differ. **⚠️ code identical** means the fix is probably not deployed in the newer portal: the comparison is not trustworthy.
+- version comparison: 🧬 says whether the fix's code is identical in both portals (expected) or changed between the versions.
+
+Under the table, per script: 🔁 checks that flipped (`❌→✅`), 🆕 log, console or request errors only after, 🗑️ ones gone after, and ✏️ files of the script that changed between the runs (rerun both labels before trusting that row). Runs recorded before per-file hashes show a softer ✏️ note instead, which can also mean only that helpers were added to the folder.
+
 ### Things to know
 
 - **Database resets.** Installing a hotfix sometimes resets the portal's database: settings such as Publications go back to their defaults, and data kept from earlier runs is gone, though `KEPT.tsv` still lists it. The scripts create their own data, so results are not affected.

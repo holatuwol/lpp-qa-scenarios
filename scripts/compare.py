@@ -34,7 +34,33 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from summarize import emoji, natural  # noqa: E402  same verdict emojis and order as SCENARIOS.md
+
+KIND_ORDER = ("reproduce", "related", "regression")
+
+
+def script_order(name):
+    kind = next((i for i, k in enumerate(KIND_ORDER) if name.startswith(k)), len(KIND_ORDER))
+    return kind, natural(name)
+
 GOOD, BAD = "NOT_REPRODUCED", "REPRODUCED"
+
+ALERT = ("REGRESSION", "NOT_FIXED", "STILL_OPEN", "NO_BASELINE", "FLAKY", "MANUAL_CHECK")
+
+
+def cell_of(result):
+    """Outcome names stay words (the vocabulary of SKILL.md and the reports); the ones
+    to look at are bold."""
+    return f"**{result}**" if result in ALERT else result
+
+
+def runs_legend(verdicts):
+    marks = {emoji(v) for v in verdicts}
+    runs = [f"{e} {t}" for e, t in (("✅", "passed"), ("❌", "bug observed"), ("🎲", "flaky"),
+                                     ("👀", "manual check"), ("⚠️", "error")) if e in marks]
+    return "Runs: " + " · ".join(runs) if runs else ""
 
 
 def load(dir_, label):
@@ -104,7 +130,8 @@ def check_flips(b_runs, a_runs):
     b, a = worst(b_runs), worst(a_runs)
     for k in sorted(set(b) | set(a)):
         if b.get(k) != a.get(k):
-            flips.append(f"`{k}`: {b.get(k, 'absent')} → {a.get(k, 'absent')}")
+            mark = {"PASS": "✅", "FAIL": "❌"}
+            flips.append(f"`{k}` {mark.get(b.get(k), '➖')}→{mark.get(a.get(k), '➖')}")
     return flips
 
 
@@ -114,7 +141,7 @@ def env_line(env):
     sa = env.get("system_admin") or {}
     release = sa.get("releaseInfo") or p.get("releaseInfo") or env.get("portal_error", "?")
     patches = sa.get("patches") if "releaseInfo" in sa else p.get("patches")
-    return f"{env.get('url', '?')}: {release}; hotfixes: {', '.join(patches or []) or 'none'}"
+    return f"{env.get('url', '?')} · {release} · 🔧 {', '.join(patches or []) or 'no hotfix'}"
 
 
 def main():
@@ -137,30 +164,39 @@ def main():
             print(f"{dir_}: missing runs/{args.before} or runs/{args.after}", file=sys.stderr)
             return 2
         md += [f"## {os.path.basename(os.path.abspath(dir_))}", "",
-               f"- before: {env_line(b_env)}", f"- after: {env_line(a_env)}"]
+               f"- ⬅️ `{args.before}`: {env_line(b_env)}", f"- ➡️ `{args.after}`: {env_line(a_env)}"]
         bf, af = b_env.get("fingerprints") or {}, a_env.get("fingerprints") or {}
         if bf or af:
             changed = [k for k in sorted(set(bf) | set(af)) if (bf.get(k) or {}).get("sha") != (af.get(k) or {}).get("sha")]
-            if changed:
-                md.append(f"- changed code differs between the portals: {', '.join(f'`{c.rsplit(chr(46), 1)[-1]}`' for c in changed)}")
+            names = ", ".join(f"`{c.rsplit(chr(46), 1)[-1]}`" for c in changed)
+            if args.versions:
+                # Both portals should carry the fix: identical code is expected, and a
+                # difference means the fixed code itself changed between the versions.
+                md.append(f"- 🧬 the fix's code changed between the versions: {names}" if changed
+                          else "- 🧬 the fix's code is identical in both portals")
+            elif changed:
+                md.append(f"- 🧬 code differs: {names}")
             else:
-                md.append("- **warning: the fingerprints of every changed class/JSP are identical; the fix is probably not deployed in the after portal**")
+                md.append("- ⚠️ **changed code identical in both portals: fix probably not deployed in ➡️**")
                 alarm = True
         else:
-            md.append("- no FIX.json, so the deployed code was not fingerprinted")
-        md += ["", "| Script | Before | After | Outcome |", "|---|---|---|---|"]
-        details = []
-        for script in sorted(set(b_scripts) | set(a_scripts)):
+            md.append("- ❔ code not fingerprinted (no FIX.json)")
+        md += ["", "| Script | Before | After | Outcome |", "|---|:-:|:-:|---|"]
+        details, verdicts = [], set()
+        for script in sorted(set(b_scripts) | set(a_scripts), key=script_order):
             if script not in b_scripts or script not in a_scripts:
-                md.append(f"| {script} | {summary(b_scripts.get(script, [])) if script in b_scripts else '—'} | "
-                          f"{summary(a_scripts.get(script, [])) if script in a_scripts else '—'} | NOT_COMPARED |")
+                b = summary(b_scripts[script]) if script in b_scripts else None
+                a = summary(a_scripts[script]) if script in a_scripts else None
+                verdicts |= {v for v in (b, a) if v}
+                md.append(f"| {script} | {emoji(b) if b else '—'} | {emoji(a) if a else '—'} | NOT_COMPARED |")
                 continue
             b_runs, a_runs = b_scripts[script], a_scripts[script]
             b, a = summary(b_runs), summary(a_runs)
             result = outcome(script, b, a, args.versions)
+            verdicts |= {b, a}
             if result == "REGRESSION":
                 alarm = True
-            md.append(f"| {script} | {b} | {a} | **{result}** |" if result in ("REGRESSION", "NOT_FIXED", "STILL_OPEN", "NO_BASELINE", "FLAKY", "MANUAL_CHECK") else f"| {script} | {b} | {a} | {result} |")
+            md.append(f"| {script} | {emoji(b)} | {emoji(a)} | {cell_of(result)} |")
             lines = []
             (b_sha, b_files), (a_sha, a_files) = (b_env["_shas"].get(script) or (None, None),
                                                   a_env["_shas"].get(script) or (None, None))
@@ -168,27 +204,32 @@ def main():
                 edited = sorted(n for n in set(b_files) | set(a_files) if b_files.get(n) != a_files.get(n))
                 if edited:
                     alarm = True
-                    lines.append("- **the script or its helpers changed between the runs: "
-                                 + ", ".join(f"`{n}`" for n in edited) + "; rerun both labels before trusting this row**")
+                    lines.append("- ✏️ **changed between the runs: " + ", ".join(f"`{n}`" for n in edited)
+                                 + "; rerun both labels**")
             elif b_sha and a_sha and b_sha != a_sha:
                 # Runs recorded before per-file hashes hashed every helper in the folder, so
                 # a helper added for another script also changes this hash.
-                lines.append("- fingerprint differs (older run format, which also changes when any "
+                lines.append("- ✏️ fingerprint differs (older run format, which also changes when any "
                              "helper is added to the folder): compare the files by hand, or rerun both labels")
             flips = check_flips(b_runs, a_runs)
             if flips:
-                lines.append("- checks that changed: " + "; ".join(flips))
-            for key, title in (("log", "portal log"), ("console", "browser console"), ("net", "requests")):
+                lines.append("- 🔁 checks: " + "; ".join(flips))
+            for key, title in (("log", "log"), ("console", "console"), ("net", "requests")):
                 new = sorted(union(a_runs, key) - union(b_runs, key))
                 gone = sorted(union(b_runs, key) - union(a_runs, key))
                 if new:
                     alarm = True
-                    lines.append(f"- **new {title} after the fix:**")
+                    lines.append(f"- 🆕 **{title}:**")
                     lines += [f"  - `{s}`" for s in new[:15]]
                 if gone:
-                    lines.append(f"- {title} gone after the fix: " + "; ".join(f"`{s}`" for s in gone[:8]))
+                    lines.append(f"- 🗑️ {title}: " + "; ".join(f"`{s}`" for s in gone[:8]))
             if lines:
-                details += [f"### {script}", ""] + lines + [""]
+                details += [f"### {script}: {result}", ""] + lines + [""]
+        key_line = runs_legend(verdicts)
+        if key_line:
+            md += ["", key_line]
+        if details:
+            md += ["", "🔁 checks that flipped · 🆕 side signals only after · 🗑️ side signals gone after"]
         md += [""] + details
     text = "\n".join(md).rstrip() + "\n"
     if args.out:
