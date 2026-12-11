@@ -23,8 +23,8 @@ Everything is optional. Read them from the user's request.
 - `--missed LATER --from ORIGINAL`: learn from a miss. `LATER` is an LPP raised after `ORIGINAL`'s fix shipped, which the skill should have derived from `ORIGINAL` and its fix. `LATER` is downloaded into `qa/scenarios/` like any ticket, the pair is recorded in `qa/scenarios/MISSED.tsv`, and `LATER` gets its own journey as a normal ticket. Then the skill diagnoses why it missed `LATER`, folds a general rule into this file, and checks that rule by a blind re-derivation (see "Learning From a Missed LPP"). Repeat `--missed` for several later tickets of one original. Other tickets are left alone.
 - `--no-run`: write scripts only; do not contact a portal. Tickets that already have scripts are then left alone.
 - `--channels groovy,rest,browser`: restrict the channels (default: all that `probe_portal.py` reports as working).
-- `--source DIR`: the Liferay source checkout to read (step 1.4); recorded for later runs.
-- `--tag TAG`: shallow-clone this tag of `liferay/liferay-portal-ee` (such as `2025.q1.14`) as the source when there is none (step 1.4).
+- `--source DIR`: a liferay-portal(-ee) repository of the user's to make the source from: a worktree of it at the portal's build goes in `qa/source/` (step 1.4); recorded for later runs.
+- `--tag TAG`: check out this release tag (such as `2025.q1.14`) instead of the probed portal's build (step 1.4).
 - `--url`, `--user`, `--password`: the portal to run against. Defaults: `LIFERAY_URL`, `LIFERAY_USER`, `LIFERAY_PASSWORD`, then `http://localhost:8080`, `test@liferay.com`, `test`.
 - `--related N`: the number of related-issue scripts per ticket (default 20, at most 100).
 - `--regression N`: the number of regression scripts per ticket (default 20, at most 100; 0 when the ticket names no fix).
@@ -77,9 +77,13 @@ Hand subagents these rules word for word, with the `at` revision and the cutoff.
 qa/scenarios/
   <KEY>.json                    the Jira exports: the input, missed LPPs included
   MISSED.tsv                    missed<TAB>from<TAB>added: the earlier ticket each missed LPP was missed from
+qa/.gitignore                   lists source/ (added by source.py checkout)
+qa/source/
+  <label>/                      the Liferay source at the portal's build (such as 2025.q1.14-hotfix-922): a worktree
+                                of a repository the user has, or a shallow clone (source.py checkout)
 qa/journeys/
   ENV.json                      probe_portal.py output for the last run, including system_admin (generated)
-  SOURCE.json                   the Liferay source to read: path, tag, shallow or not (source.py clone/use)
+  SOURCE.json                   the Liferay source to read: its qa/source folder, build, and the repository it is a worktree of (source.py checkout)
   README.md                     how to resume, rerun and extend this work (copied from assets/README.md)
   SUMMARY.md                    one row per script, across all tickets
   SCENARIOS.md                  every scenario under test, across all tickets (generated)
@@ -142,36 +146,40 @@ qa/journeys/
    mkdir -p qa/journeys && python3 -I SKILL_DIR/scripts/probe_portal.py --url "$URL" [--source <liferay source checkout>] > qa/journeys/ENV.json
    ```
 
-   It reports the portal version, the version and hotfixes exactly as **Control Panel > System Administration** shows them (`system_admin`: `releaseInfo`, `patches`; read from that page with the admin session, so it works even when the script console is disabled), the issues each installed hotfix fixes (`hotfixes`: the `fixed-issues` of the `hotfix.json` in each hotfix archive under `<liferay.home>/patching-tool/patches`, read by a Groovy script through the script console, since the portal's API does not expose them; `python3 -I SKILL_DIR/scripts/hotfix.py KEY ...` checks keys directly), and which channels work: `groovy` (script console enabled), `headless`, `jsonws` and `browser`. When `browser` is false, run `python3 -I SKILL_DIR/scripts/setup_browser.py` once; it uses a cached `playwright-core` and needs no network. If it still fails, ask the user before running it with `--install`, which downloads. Plan only with the channels that work, and say in each report which ones were missing.
+   It reports the portal version, the version and hotfixes exactly as **Control Panel > System Administration** shows them (`system_admin`: `releaseInfo`, `patches`; read from that page with the admin session, so it works even when the script console is disabled), the issues each installed hotfix fixes (`hotfixes`: the `fixed-issues` of the `hotfix.json` in each hotfix archive under `<liferay.home>/patching-tool/patches`, read by a Groovy script through the script console, since the portal's API does not expose them; `python3 -I SKILL_DIR/scripts/hotfix.py KEY ...` checks keys directly), the commit the running code was built from (`revision`: the `git-revision` and build `id` from the shown hotfix's `hotfix.json`, else the release tag; `revision.warning` when a hotfix is installed but its metadata could not be read, so the release tag would lack its changes), and which channels work: `groovy` (script console enabled), `headless`, `jsonws` and `browser`. When `browser` is false, run `python3 -I SKILL_DIR/scripts/setup_browser.py` once; it uses a cached `playwright-core` and needs no network. If it still fails, ask the user before running it with `--install`, which downloads. Plan only with the channels that work, and say in each report which ones were missing.
 4. **Find the Liferay source**, because every script must use APIs that exist in the version being tested, and the fix analysis reads the fix's commits. Only tickets that get scripts generated, and reveals (step 8a), need it: a run that only runs existing scripts skips this step.
 
    ```bash
    python3 -I SKILL_DIR/scripts/source.py locate
    ```
 
-   It prints the source to use and how it was found, the first of: the current directory when it is a liferay-portal checkout (`portal-kernel/` and `modules/apps/` at the root), the source recorded in `qa/journeys/SOURCE.json` by an earlier run, `$LIFERAY_PORTAL_SRC`, `~/dev/projects/liferay-portal-ee` (preferred of the two usual checkouts: it has every fix, including EE-only ones), then `~/dev/projects/liferay-portal`. The skill is shared: keep this order, and do not add paths of your own machine. Use it, and record its path, `head` and `tag` or branch in each report. With `--source DIR` from the user, run `source.py use DIR` instead, and use that source for this run even inside a checkout. A recorded source only applies outside one: when the current directory wins over a different recorded source, say so.
+   **The source is the code the portal runs, in `qa/source/<label>`.** The probe recorded the build (`hints.portal_revision`: the hotfix's `git-revision`, else the release tag; `hints.portal_label`, such as `2025.q1.14-hotfix-922`; `hints.portal_hotfix`, `hints.portal_build_id`). `locate` prints the source to use, the first of: the current directory when it is a liferay-portal checkout (`portal-kernel/` and `modules/apps/` at the root: the code the user works on), then `qa/source/<portal label>`, then the source recorded in `qa/journeys/SOURCE.json` when it is under `qa/source/`. `revision_matches` says whether it is at the portal's build. Use it, and record its path, label and `revision` (and `worktree_of`) in each report. When the current directory wins and `revision_matches` is false, say so: the scripts run against the portal, so check signatures there too.
 
-   **A checkout you did not clone is the user's: never check out, switch, reset, pull or edit it**, and ask before `source.py fetch-fix` writes refs into it. It is often on another version than the portal (`head`, `tag` against `hints.portal_tag`). When `portal_tag_present` is true, read the portal's version from its tag without touching the working tree: `git show <portal tag>:<path>`, `git grep -e <pattern> <portal tag> -- <paths>`, and `analyze_fix.py --at <portal tag>` outside blind mode (in blind mode `--at` is the fix commit from `CUTOFF.json`). When it is false, tell the user which version the checkout is on, and offer a shallow clone of the portal's tag instead. When a full checkout lacks the fix commits (`analyze_fix.py` finds none), ask the user to fetch (`git fetch <remote>`), or to let `source.py fetch-fix` add them under `refs/lpp/`.
+   When it prints `"found": false` (exit code 2), or the found source is not at the build (a new hotfix since the last run), make it:
 
-   When it prints `"found": false` (exit code 2), ask the user, in one question, with the version the portal runs (`hints.portal_release`; a Liferay workspace's product is in `hints.workspace_product`):
-   - **The path of a liferay-portal or liferay-portal-ee checkout** they already have: `source.py use <path>`. Prefer one on the portal's version.
-   - **A shallow clone of a tag** (recommended when they have none): suggest `hints.portal_tag` (from the probe, such as `2025.q1.14`) or `hints.workspace_tag`, and the default folder `~/.cache/lpp-qa-scenarios/liferay-portal-ee-<tag>`. Say that it downloads about 2 GB from `git@github.com:liferay/liferay-portal-ee.git` with their GitHub access, and takes a few minutes. With `--tag`, do not ask.
+   ```bash
+   python3 -I SKILL_DIR/scripts/source.py checkout [--repo <repository>] [--tag <tag> | --revision <commit>]
+   ```
 
-     ```bash
-     python3 -I SKILL_DIR/scripts/source.py clone --tag <tag> [--dest <folder>]
-     ```
+   It checks out the probed build (or `--tag`, `--revision`) into `qa/source/<label>`, adds `source/` to `qa/.gitignore`, records it in `SOURCE.json`, and reuses the folder when it is already there. When no `--tag` or `--revision` is given, it falls back from the hotfix's `git-revision` to its `fix-pack-fix-<build id>` tag to the release tag, each fallback printed as a `note:`. With `hints.portal_revision_warning`, tell the user the source would be the release tag without the hotfix's changes. On `@@WARN`, tell the user that the project's source formatter does not exclude `qa/source/**` and offer to add it to `source.formatter.excludes`; never edit their file unasked.
 
-   - **No source:** write against the ticket's **Affects Versions**, use only long-standing portal-kernel APIs, say in each report that the APIs were not checked against source, and skip the fix analysis (`FIX.md`) and the reveal.
+   Where the files come from, in this order:
+   - **A worktree of the user's repository** (`--repo`): `locate` lists the candidates in `stores` (`$LIFERAY_PORTAL_SRC`, `~/dev/projects/liferay-portal-ee`, preferred since it has every fix, then `~/dev/projects/liferay-portal`, and the repository recorded earlier), each with `has_build`. **Ask the user once** before using one, naming it and what it writes: a worktree entry and a `refs/lpp/portal/<label>` ref in its `.git`, and, when `has_build` is false, a fetch of the build from `git@github.com:liferay/liferay-portal-ee.git` (a few MB into a full repository). It never touches the repository's working tree or branches. A few seconds and about 1.5 GB of files, no clone. With `--source DIR` from the user, use `--repo DIR` without asking. The skill is shared: keep this order, and do not add paths of your own machine.
+   - **A worktree of a clone the skill made** (automatic without `--repo`): a clone under `qa/source/`, or a legacy one in `~/.cache/lpp-qa-scenarios`, that already holds the build.
+   - **A shallow clone into `qa/source/<label>`** (without `--repo`, when no clone holds the build): depth 1 from `liferay/liferay-portal-ee`, about 2 GB and a minute or so, with the user's GitHub access. Ask before the first one, unless the user passed `--tag`; later builds can be worktrees of it (`--repo qa/source/<label>`, a small fetch).
+   - **No source**, when the user declines: write against the ticket's **Affects Versions**, use only long-standing portal-kernel APIs, say in each report that the APIs were not checked against source, and skip the fix analysis (`FIX.md`) and the reveal.
 
-   `clone` and `use` record the choice in `qa/journeys/SOURCE.json`, so later runs and sessions use it without asking. A clone can be reused for every ticket on that version; ask before cloning a second tag.
+   Read and search the source as files in `qa/source/<label>`; it is the skill's own folder. In blind mode the Blind Rules still apply: it is the portal's build, after the cutoff, so read the source at `at` with `git -C qa/source/<label> show <at>:<path>` and `analyze_fix.py --at <at>`, never its files. `source.py remove <label>` deletes a build's folder (a worktree is unregistered from its repository; a clone is kept while worktrees use it).
 
-   **A shallow source has no history** (`"shallow": true`): the fix commits are not in it. Before each `analyze_fix.py` call for a fix key (steps 2 and 3), fetch them; it prints only how many it fetched, so it is safe in blind mode:
+   **The user's repository stays theirs**: never check out, switch, reset, pull or edit it, and ask before `source.py fetch-fix` or `history` writes refs into it (for a worktree, `--repo qa/source/<label>` writes into the repository it belongs to). When a full repository lacks the fix commits (`analyze_fix.py` finds none), ask the user to fetch (`git fetch <remote>`), or to let `source.py fetch-fix` add them under `refs/lpp/`.
+
+   **A shallow source has no history** (`"shallow": true`: a clone, or a worktree of one): the fix commits are not in it. Before each `analyze_fix.py` call for a fix key (steps 2 and 3), fetch them; it prints only how many it fetched, so it is safe in blind mode:
 
    ```bash
    python3 -I SKILL_DIR/scripts/source.py fetch-fix --repo <source> --key <FIX-KEY>
    ```
 
-   It finds them with GitHub commit search in the public `liferay/liferay-portal` (needs `gh` signed in), where master commits keep their ids, and fetches each with its parent. When it finds none (an EE-only fix), ask the user for the commit ids and pass them with `--commit`. In a shallow source, `HEAD` is the tag: whether the portal has the fix comes from its hotfixes and the fingerprints, not from `HEAD`.
+   It finds them with GitHub commit search in the public `liferay/liferay-portal` (needs `gh` signed in), where master commits keep their ids, and fetches each with its parent. When it finds none (an EE-only fix), ask the user for the commit ids and pass them with `--commit`. In a shallow source, `HEAD` is the tag or the hotfix build: whether the portal has the fix comes from its hotfixes and the fingerprints, not from `HEAD` (`FIX.md` says `unknown` for it).
 
    Compare the source with the running portal (`portal.releaseInfo` in the probe against the checkout's branch and commit date). When they differ, the portal is what the scripts run against: check signatures against the portal's version (its tag or branch, when you can find it), and use the running portal's `/o/openapi/openapi.json` for REST.
 5. Read `SKILL_DIR/references/channels.md` and `SKILL_DIR/references/groovy-patterns.md` once per run. The first covers when to use which channel and the REST and browser patterns; the second covers how the console runs a script (Groovy 2.4, `out`, the class loader), the verdict protocol, and the patterns for users, sites, Publications, async work and API discovery.

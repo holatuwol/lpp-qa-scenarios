@@ -223,9 +223,12 @@ def find_commits(repo, keys, commits, until=None):
         shas.sort(key=lambda s: git(repo, "show", "-s", "--format=%ct", s).strip())
         sha = shas[0]
         subject = git(repo, "show", "-s", "--format=%h %cs %an: %s", sha).strip()
-        in_head = subprocess.run(
-            ["git", "-C", repo, "merge-base", "--is-ancestor", sha, AT or "HEAD"], capture_output=True
-        ).returncode == 0
+        # Any copy counts: a hotfix build carries the fix as a cherry-pick with its own id.
+        in_head = any(subprocess.run(
+            ["git", "-C", repo, "merge-base", "--is-ancestor", copy, AT or "HEAD"], capture_output=True
+        ).returncode == 0 for copy in shas)
+        if not in_head and git(repo, "rev-parse", "--is-shallow-repository").strip() == "true":
+            in_head = None  # a shallow source has no history to tell: the hotfix's fixed-issues decide
         branches = set()
         for s in ([] if until else shas):
             branches.update(
@@ -497,7 +500,8 @@ def main():
     where = f"`{AT[:13]}`" if AT else "checked-out HEAD"
     for c in commits:
         on = "" if args.until else f"; on: {', '.join(c['branches']) or '(no branch)'}"
-        md.append(f"- `{c['subject']}`; in {where}: **{'yes' if c['in_head'] else 'no'}**{on}")
+        held = {True: "yes", False: "no"}.get(c["in_head"], "unknown (shallow source: check the hotfix's fixed-issues)")
+        md.append(f"- `{c['subject']}`; in {where}: **{held}**{on}")
     md += ["", "## Changed Files", ""]
     for f in sorted(files, key=lambda f: (f["layer"], f["path"])):
         md.append(f"- [{f['layer']}] `{f['path']}` (+{len(f['added'])} -{len(f['removed'])})")

@@ -8,7 +8,9 @@ Prints one JSON object: portal version and build, the version and hotfixes shown
 Control Panel > System Administration, Groovy and Java versions, which
 channels work (script console, headless REST with Basic auth, JSON-WS, browser),
 the portal log location, the installed hotfixes' metadata (hotfix.py: the issues each
-hotfix fixes, read through the script console from the hotfix archives), and, with --source, the source checkout's branch, commit
+hotfix fixes, read through the script console from the hotfix archives), the commit the
+running code was built from ("revision": the hotfix's build id and git-revision, else the
+release tag; source.py checkout checks it out), and, with --source, the source checkout's branch, commit
 and commit date, to compare with the portal version.
 Exit codes: 0 probed, 2 the portal could not be reached or sign-in failed.
 Standard library only.
@@ -82,6 +84,10 @@ def main():
     # Which issues the installed hotfixes fix: hotfix.json in the archives the patching
     # tool keeps, read by the portal itself. Its API does not expose the list.
     report["hotfixes"] = hotfix.installed(portal, report["system_admin"].get("patches"))
+    # The commit the running code was built from: the hotfix's git-revision, else the
+    # release tag. source.py checkout checks out exactly this.
+    report["revision"] = hotfix.revision(report["hotfixes"], report["system_admin"].get("releaseInfo"),
+                                         report["system_admin"].get("patches") or [])
 
     status, body = portal.rest("GET", "/o/headless-admin-user/v1.0/my-user-account")
     report["channels"]["headless"] = status == 200

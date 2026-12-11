@@ -13,9 +13,10 @@ and prints their hotfix.json. It reads only; nothing on the portal is changed. N
 script console (the groovy channel).
 
 Prints JSON: {"liferay_home", "hotfixes": [{"name", "id", "file", "build",
-"product_version", "fixed_issues", "shown": whether System Administration lists it}]},
-or {"error"}. With KEYs, also "keys": {KEY: "listed" | "not listed" | "unknown"} for the
-hotfixes the portal shows as installed.
+"product_version", "fixed_issues", "shown": whether System Administration lists it}],
+"revision": the commit the portal was built from (see revision())}, or {"error"}. With
+KEYs, also "keys": {KEY: "listed" | "not listed" | "unknown"} for the hotfixes the portal
+shows as installed.
 Exit codes: 0 read, 1 not readable (see "error").
 Standard library only.
 """
@@ -123,6 +124,52 @@ def key_status(info, keys):
     return {k: "listed" if k in issues else "not listed" for k in keys}
 
 
+def release_tag(release_info):
+    """The release tag in a releaseInfo string: "... 2025.Q1.14 LTS (...)" -> "2025.q1.14"."""
+    m = re.search(r"\b(\d{4}\.Q\d+\.\d+)\b", release_info or "", re.I)
+    return m.group(1).lower() if m else None
+
+
+def revision(info, release_info=None, patches=()):
+    """The commit the running portal was built from, to check out exactly that code.
+
+    The hotfix System Administration shows wins (the highest patch id when it shows several:
+    hotfixes are cumulative): its hotfix.json names the build ("id") and the commit it was
+    built from ("git-revision"). Without a hotfix, the release tag. Returns {"commitish",
+    "kind": git-revision | build-tag | release-tag | None, "build_id", "hotfix",
+    "release_tag", "candidates": [{"kind", "ref"}] to try in order, "warning"?}.
+    """
+    tag = release_tag(release_info)
+    shown = [h for h in (info or {}).get("hotfixes", []) if h.get("shown") and "error" not in h]
+    shown.sort(key=lambda h: int(h["id"]) if str(h.get("id", "")).isdigit() else -1)
+    result = {"commitish": None, "kind": None, "build_id": None, "hotfix": None, "release_tag": tag,
+              "candidates": []}
+    if shown:
+        top = shown[-1]
+        build = top.get("build") or {}
+        result["hotfix"] = top.get("name") or None
+        result["build_id"] = str(build.get("id") or "").strip() or None
+        sha = str(build.get("git-revision") or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{40}", sha):
+            result["candidates"].append({"kind": "git-revision", "ref": sha})
+        if result["build_id"]:
+            # liferay-portal-ee tags hotfix builds fix-pack-fix-<id>, but that id is not
+            # always hotfix.json's build id: a fallback for a missing git-revision only.
+            result["candidates"].append({"kind": "build-tag", "ref": f"refs/tags/fix-pack-fix-{result['build_id']}"})
+    if tag:
+        result["candidates"].append({"kind": "release-tag", "ref": f"refs/tags/{tag}"})
+    if result["candidates"]:
+        first = result["candidates"][0]
+        result["kind"] = first["kind"]
+        result["commitish"] = first["ref"][len("refs/tags/"):] if first["ref"].startswith("refs/tags/") else first["ref"]
+    if patches and not shown:
+        result["warning"] = (f"{', '.join(patches)} installed, but its hotfix.json could not be read: "
+                             "the release tag lacks the hotfix's changes")
+    elif shown and result["kind"] != "git-revision":
+        result["warning"] = f"{result['hotfix']}'s hotfix.json names no git-revision"
+    return result
+
+
 def fix_keys(fix):
     """The fix tickets named in FIX.json's commit subjects (LPP keys left out)."""
     keys = []
@@ -147,7 +194,9 @@ def main():
     except liferay.PortalUnavailable as e:
         print(json.dumps({"error": str(e)}, indent=2))
         return 1
-    info = installed(portal, portal.server_admin_info().get("patches") or [])
+    admin = portal.server_admin_info()
+    info = installed(portal, admin.get("patches") or [])
+    info["revision"] = revision(info, admin.get("releaseInfo"), admin.get("patches") or [])
     if args.keys:
         info["keys"] = key_status(info, args.keys)
     print(json.dumps(info, indent=2))

@@ -1,35 +1,54 @@
 #!/usr/bin/env python3
-"""Find, or make, the Liferay source the skill reads, when it is not run inside a
-liferay-portal checkout.
+"""Put the Liferay source the skill reads in qa/source/<label>: exactly the code the
+probed portal runs, as a worktree of a repository the user has, or else as a shallow
+clone.
 
 Usage:
     source.py locate [--journeys qa/journeys]
-    source.py clone --tag TAG [--dest DIR] [--remote URL] [--journeys qa/journeys]
-    source.py use DIR [--journeys qa/journeys]
+    source.py checkout [--repo DIR] [--tag TAG | --revision REF] [--remote URL] [--journeys qa/journeys]
+    source.py remove LABEL [--journeys qa/journeys]
     source.py fetch-fix --repo DIR --key LPD-12345 [...] [--commit SHA ...]
     source.py history --repo DIR --since ISO [--until ISO] [--key KEY ...] (--fix-json FIX.json | --path P ...)
 
-locate     prints JSON: the source to use and how it was found, the first of: the
-           current directory when it is a liferay-portal checkout, the source recorded
-           in <journeys>/SOURCE.json, $LIFERAY_PORTAL_SRC,
-           ~/dev/projects/liferay-portal-ee (preferred of the two usual checkouts),
-           then ~/dev/projects/liferay-portal. With a probed portal, portal_tag_present
-           says whether a full checkout has the portal's release tag. Also whether it is shallow,
-           its HEAD and tag, and hints to choose a tag: the product of a Liferay
-           workspace in the current directory (gradle.properties) and the version of
-           the portal last probed (<journeys>/ENV.json). "found": false when none.
-clone      shallow-clones one tag of liferay/liferay-portal-ee (depth 1, that tag
-           only; about 2 GB) into --dest (default
-           ~/.cache/lpp-qa-scenarios/liferay-portal-ee-<tag>), reusing a clone that
-           already holds the tag, and records it in SOURCE.json.
-use        records an existing checkout in SOURCE.json.
+The build is the commit the portal was built from, as probe_portal.py recorded it in
+<journeys>/ENV.json ("revision"): the shown hotfix's git-revision from its hotfix.json,
+else the fix-pack-fix-<build id> tag, else the release tag. Its label is the probe's
+(such as 2025.q1.14-hotfix-922), and its folder <root>/<label>, where <root> is the
+folder next to <journeys> named source (qa/source), which checkout adds to the
+.gitignore beside it (qa/.gitignore: source/).
+
+locate     prints JSON: the source to read, the first of: the current directory when
+           it is a liferay-portal checkout (the code the user works on), then
+           <root>/<label> for the probed build, then the source recorded in
+           <journeys>/SOURCE.json when it is under <root>. "found": false when none;
+           then "stores" lists the repositories a worktree could come from (--repo):
+           the store recorded earlier, $LIFERAY_PORTAL_SRC,
+           ~/dev/projects/liferay-portal-ee, ~/dev/projects/liferay-portal, and the
+           clones under <root>; for each, whether it is shallow and whether it already
+           holds the build (has_build). Also hints: the probed build (portal_revision,
+           portal_revision_kind, portal_hotfix, portal_build_id, portal_label,
+           portal_tag) and a Liferay workspace's product. revision_matches says
+           whether the found source is at the probed build.
+checkout   makes <root>/<label> at the build, or reuses it when it is already there:
+           with --repo, a worktree of that repository (git worktree add --detach),
+           fetching the build from --remote into refs/lpp/portal/<label> when the
+           repository lacks it; this writes into the repository's .git, never into its
+           working tree, so ask the user first. Without --repo, a worktree of a clone
+           under <root> (or a legacy ~/.cache/lpp-qa-scenarios clone) that already
+           holds the build, else a shallow clone (depth 1, no history; about 2 GB, a
+           minute) of --remote. Records the result in SOURCE.json, and warns
+           (@@WARN) when a source-formatter.properties in the current directory does
+           not exclude <root>.
+remove     deletes <root>/LABEL: a worktree with git worktree remove (and its
+           refs/lpp/portal ref), a clone by deleting it, unless worktrees still use it.
 fetch-fix  a shallow clone has no history, so the fix commits are not in it. Finds
            them by key with GitHub commit search (gh) in the public
            liferay/liferay-portal, where master commits keep their ids, and fetches
            each with its parent (depth 2) into refs/lpp/fix/*, from origin and then
            from the public repository. --commit adds commits the search cannot find
            (EE-only fixes). Prints only how many were fetched: in blind mode, run
-           analyze_fix.py --print-cutoff next, which names the fix commits only.
+           analyze_fix.py --print-cutoff next, which names the fix commits only. In a
+           worktree the refs go into the repository it belongs to.
 history    for hindsight.py reveal only, never in blind mode before the freeze:
            fetches into refs/lpp/later/* the commits after --since that touch the
            files the fix changed (GitHub API, default branch of the public
@@ -47,6 +66,10 @@ import re
 import shutil
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import hotfix  # noqa: E402
 
 EE_REMOTE = "git@github.com:liferay/liferay-portal-ee.git"
 CE_REPO = "liferay/liferay-portal"
@@ -78,12 +101,16 @@ def is_source(path):
 def describe(path):
     path = os.path.realpath(path)
     info = {"path": path, "is_source": is_source(path)}
+    if os.path.isfile(os.path.join(path, ".git")):
+        common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        info["worktree_of"] = os.path.dirname(common) if common.endswith("/.git") else common
     if os.path.isdir(os.path.join(path, ".git")) or git(path, "rev-parse", "--git-dir").returncode == 0:
         info["shallow"] = git(path, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
         info["head"] = git(path, "rev-parse", "--short", "HEAD").stdout.strip()
         info["head_date"] = git(path, "log", "-1", "--format=%cs").stdout.strip()
         info["branch"] = git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         info["tag"] = git(path, "describe", "--tags", "--exact-match").stdout.strip() or None
+        info["revision"] = git(path, "rev-parse", "HEAD").stdout.strip()
     return info
 
 
@@ -97,6 +124,15 @@ def record(journeys, info):
     with open(journeys_file(journeys, "SOURCE.json"), "w", encoding="utf-8") as f:
         json.dump(info, f, indent=2)
     return info
+
+
+def env_revision(data):
+    """The probed build: ENV.json's "revision", or, for a probe from before it was
+    recorded, the same computed from its hotfix metadata."""
+    if data.get("revision"):
+        return data["revision"]
+    admin = data.get("system_admin") or {}
+    return hotfix.revision(data.get("hotfixes") or {}, admin.get("releaseInfo"), admin.get("patches") or [])
 
 
 def tag_hints(journeys):
@@ -121,74 +157,280 @@ def tag_hints(journeys):
         q = re.match(r"(\d{4}\.q\d+\.\d+)", label)
         if q:
             hints["portal_tag"] = q.group(1)
+        if label:
+            hints["portal_label"] = label
+        rev = env_revision(data)
+        if rev.get("commitish"):
+            hints.update(portal_revision=rev["commitish"], portal_revision_kind=rev.get("kind"),
+                         portal_hotfix=rev.get("hotfix"), portal_build_id=rev.get("build_id"))
+        if rev.get("warning"):
+            hints["portal_revision_warning"] = rev["warning"]
     return hints
 
 
-def locate(args):
-    # The checkout the skill runs inside wins over everything: it is the code the user
-    # is working on. Then the recorded choice, the environment, and the usual checkouts.
-    candidates = [("current directory", os.getcwd())]
+def source_root(journeys):
+    return os.path.join(os.path.dirname(os.path.normpath(journeys)) or ".", "source")
+
+
+def safe(label):
+    return re.sub(r"[^\w.-]+", "-", label)
+
+
+def resolve(repo, ref):
+    return git(repo, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}").stdout.strip()
+
+
+def build_candidates(args):
+    """[(kind, ref)] to try: --revision or --tag, else what probe_portal.py recorded."""
+    if getattr(args, "revision", None):
+        return [("given", args.revision)]
+    if getattr(args, "tag", None):
+        return [("release-tag", f"refs/tags/{args.tag}")]
+    env = journeys_file(args.journeys, "ENV.json")
+    if not os.path.isfile(env):
+        return []
+    rev = env_revision(json.load(open(env, encoding="utf-8")))
+    return [(c["kind"], c["ref"]) for c in rev.get("candidates", [])]
+
+
+def build_label(args, hints, candidates):
+    if getattr(args, "revision", None):
+        if not re.fullmatch(r"[0-9a-f]{7,40}", args.revision):
+            return args.revision.rsplit("/", 1)[-1]
+        return args.revision[:12]
+    return getattr(args, "tag", None) or hints.get("portal_label") or candidates[0][1].rsplit("/", 1)[-1][:12]
+
+
+def has_build(repo, candidates):
+    for kind, ref in candidates:
+        sha = resolve(repo, ref)
+        if sha:
+            return kind, sha
+    return None, None
+
+
+def own_clones(root):
+    """Standalone clones the skill made: under <root>, then legacy ones in ~/.cache."""
+    found = []
+    for parent in (root, CACHE):
+        if os.path.isdir(parent):
+            for name in sorted(os.listdir(parent)):
+                path = os.path.join(parent, name)
+                if os.path.isdir(os.path.join(path, ".git")) and is_source(path):
+                    found.append(os.path.realpath(path))
+    return found
+
+
+def store_candidates(args, root):
+    stores = []
     saved = journeys_file(args.journeys, "SOURCE.json")
     if os.path.isfile(saved):
-        candidates.append(("recorded", json.load(open(saved, encoding="utf-8")).get("path")))
+        data = json.load(open(saved, encoding="utf-8"))
+        for key in ("store", "path"):
+            if data.get(key):
+                stores.append(("recorded", data[key]))
     if os.environ.get("LIFERAY_PORTAL_SRC"):
-        candidates.append(("LIFERAY_PORTAL_SRC", os.environ["LIFERAY_PORTAL_SRC"]))
-    candidates += [(how, os.path.expanduser(path)) for path, how in DEFAULT_CHECKOUTS]
+        stores.append(("LIFERAY_PORTAL_SRC", os.environ["LIFERAY_PORTAL_SRC"]))
+    stores += [(how, os.path.expanduser(path)) for path, how in DEFAULT_CHECKOUTS]
+    stores += [("own clone", path) for path in own_clones(root)]
+    seen, result = set(), []
+    root_real = os.path.realpath(root)
+    for how, path in stores:
+        if not path or not is_source(path):
+            continue
+        info = describe(path)
+        repo = info.get("worktree_of") or info["path"]
+        if repo in seen or (how == "recorded" and info["path"].startswith(root_real + os.sep)
+                            and "worktree_of" in info):
+            continue  # a worktree under <root> is a source, not a store: its repository is listed
+        seen.add(repo)
+        result.append({"how": how, "path": repo, "shallow": info.get("shallow")})
+    return result
+
+
+def locate(args):
+    root = source_root(args.journeys)
     hints = tag_hints(args.journeys)
-    result = {"found": False, "hints": hints}
-    for how, path in candidates:
-        if path and is_source(path):
+    candidates = build_candidates(args)
+    found = []
+    # The checkout the skill runs inside wins: it is the code the user is working on.
+    found.append(("current directory", os.getcwd()))
+    if hints.get("portal_label"):
+        found.append(("build checkout", os.path.join(root, safe(hints["portal_label"]))))
+    saved = journeys_file(args.journeys, "SOURCE.json")
+    if os.path.isfile(saved):
+        path = json.load(open(saved, encoding="utf-8")).get("path") or ""
+        if os.path.realpath(path).startswith(os.path.realpath(root) + os.sep):
+            found.append(("recorded", path))
+    result = {"found": False, "root": os.path.abspath(root), "hints": hints}
+    for how, path in found:
+        if is_source(path):
             result.update(describe(path), found=True, how=how)
-            # A full checkout on another version can still read the portal's version
-            # without switching branches: git show <tag>:<path>, git grep -e X <tag>.
-            tag = hints.get("portal_tag")
-            if tag and not result.get("shallow"):
-                result["portal_tag_present"] = git(path, "rev-parse", "--verify", "-q",
-                                                   f"refs/tags/{tag}").returncode == 0
+            if candidates:
+                _, sha = has_build(path, candidates)
+                result["revision_matches"] = bool(sha) and sha == result.get("revision")
             break
+    if not result["found"] or not result.get("revision_matches", True):
+        result["stores"] = []
+        for store in store_candidates(args, root):
+            store["has_build"] = bool(candidates) and has_build(store["path"], candidates)[1] is not None
+            result["stores"].append(store)
     print(json.dumps(result, indent=2))
     return 0 if result["found"] else 2
 
 
-def clone(args):
-    tag = args.tag
-    dest = os.path.abspath(os.path.expanduser(args.dest or os.path.join(CACHE, f"liferay-portal-ee-{tag}")))
-    if is_source(dest):
-        info = describe(dest)
-        if info.get("tag") != tag:
-            print(f"{dest} holds {info.get('tag') or info.get('head')}, not {tag}: choose another --dest",
-                  file=sys.stderr)
-            return 1
-        print(json.dumps(record(args.journeys, dict(info, remote=args.remote, how="clone (reused)")), indent=2))
+def ignore_root(root):
+    """List <root> in the .gitignore of the folder that holds it (qa/.gitignore: source/)."""
+    os.makedirs(root, exist_ok=True)
+    parent = os.path.dirname(os.path.abspath(root))
+    entry = os.path.basename(os.path.abspath(root)) + "/"
+    marker = os.path.join(parent, ".gitignore")
+    lines = open(marker, encoding="utf-8").read().splitlines() if os.path.isfile(marker) else []
+    if any(line.strip() in (entry, "/" + entry, entry[:-1], "/" + entry[:-1]) for line in lines):
+        return
+    with open(marker, "a", encoding="utf-8") as f:
+        if lines and lines[-1].strip():
+            f.write("\n")
+        f.write("# Liferay source checked out by the lpp-qa-scenarios skill (source.py)\n" + entry + "\n")
+
+
+def warn_formatter(root):
+    props = "source-formatter.properties"
+    if not os.path.isfile(props):
+        return
+    rel = os.path.relpath(root).replace(os.sep, "/")
+    top = rel.split("/")[0]
+    text = open(props, encoding="utf-8").read()
+    if not re.search(r"(^|[\s,=\\])(" + re.escape(rel) + "|" + re.escape(top) + r")/\*\*", text):
+        print(f"@@WARN {props} does not exclude {rel}/**: Liferay's source formatter may scan the "
+              f"Liferay source there; add {rel}/** to source.formatter.excludes", file=sys.stderr)
+
+
+def fetch_build(repo, candidates, label, remote, depth):
+    """Fetch the first candidate the remote has into refs/lpp/portal/<label>."""
+    tried = []
+    for kind, ref in candidates:
+        spec = ref if re.fullmatch(r"[0-9a-f]{40}", ref) or ref.startswith("refs/") else f"refs/tags/{ref}"
+        flags = ["-q", "--no-tags"] + ([f"--depth={depth}"] if depth else [])
+        proc = git(repo, "fetch", *flags, remote, f"+{spec}:refs/lpp/portal/{label}", timeout=7200)
+        if proc.returncode == 0:
+            return kind, resolve(repo, f"refs/lpp/portal/{label}"), tried
+        last = (proc.stderr or "").strip().splitlines()
+        tried.append(f"{kind} {ref}: {last[-1] if last else 'failed'}")
+    return None, None, tried
+
+
+def checkout(args):
+    candidates = build_candidates(args)
+    if not candidates:
+        print(f"no build to check out: probe the portal first (probe_portal.py > {args.journeys}/ENV.json), "
+              "or pass --tag or --revision", file=sys.stderr)
+        return 1
+    root = source_root(args.journeys)
+    hints = tag_hints(args.journeys)
+    label = safe(build_label(args, hints, candidates))
+    dest = os.path.abspath(os.path.join(root, label))
+    extra = {"label": label, "remote": args.remote}
+    if not (args.revision or args.tag):
+        extra.update(hotfix=hints.get("portal_hotfix"), build_id=hints.get("portal_build_id"))
+    ignore_root(root)
+
+    def done(how, kind, store=None):
+        info = dict(describe(dest), how=how, revision_kind=kind, store=store, **extra)
+        warn_formatter(root)
+        print(json.dumps(record(args.journeys, info), indent=2))
         return 0
+
+    if is_source(dest):
+        kind, sha = has_build(dest, candidates)
+        if sha and sha == git(dest, "rev-parse", "HEAD").stdout.strip():
+            return done("reused", kind, describe(dest).get("worktree_of"))
+        print(f"{dest} is not at {candidates[0][1]}: remove it first (source.py remove {label})", file=sys.stderr)
+        return 1
     if os.path.exists(dest) and os.listdir(dest):
-        print(f"{dest} exists and is not a Liferay checkout: choose another --dest", file=sys.stderr)
+        print(f"{dest} exists and is not a Liferay checkout: remove it first", file=sys.stderr)
         return 1
-    found = run("git", "ls-remote", "--tags", args.remote, f"refs/tags/{tag}", timeout=300)
-    if found.returncode:
-        print(f"cannot reach {args.remote}: {found.stderr.strip()[-400:]}", file=sys.stderr)
+
+    # A repository to add a worktree from: the one the user named, else a clone the
+    # skill made that already holds the build. Never a user's repository unasked.
+    store, kind, sha, tried = None, None, None, []
+    if args.repo:
+        if not is_source(args.repo):
+            print(f"{args.repo} is not a liferay-portal checkout", file=sys.stderr)
+            return 1
+        info = describe(args.repo)
+        store = info.get("worktree_of") or info["path"]
+        kind, sha = has_build(store, candidates)
+        if not sha:
+            kind, sha, tried = fetch_build(store, candidates, label, args.remote, 1 if info.get("shallow") else 0)
+            if not sha:
+                print(f"{store} lacks the build and could not fetch it from {args.remote}:\n  "
+                      + "\n  ".join(tried), file=sys.stderr)
+                return 1
+    else:
+        for path in own_clones(root):
+            kind, sha = has_build(path, candidates)
+            if sha:
+                store = path
+                break
+    if store:
+        git(store, "update-ref", f"refs/lpp/portal/{label}", sha)  # keeps the build from gc
+        proc = git(store, "worktree", "add", "-q", "--detach", dest, sha, timeout=7200)
+        if proc.returncode:
+            print(f"git worktree add failed: {proc.stderr.strip()[-600:]}", file=sys.stderr)
+            return 1
+        for note in tried:
+            print(f"note: fell back past {note}", file=sys.stderr)
+        return done("worktree", kind, store)
+
+    # No repository: a shallow clone of the build, in its own folder under <root>.
+    os.makedirs(dest, exist_ok=True)
+    git(dest, "init", "-q", check=True)
+    git(dest, "remote", "add", "origin", args.remote, check=True)
+    kind, sha, tried = fetch_build(dest, candidates, label, "origin", 1)
+    if not sha:
+        shutil.rmtree(dest, ignore_errors=True)
+        print(f"could not fetch from {args.remote}:\n  " + "\n  ".join(tried), file=sys.stderr)
         return 1
-    if not found.stdout.strip():
-        print(f"no tag {tag} in {args.remote} (tags look like 2025.q1.14)", file=sys.stderr)
-        return 1
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    proc = run("git", "clone", "--depth", "1", "--branch", tag, "--single-branch", "--no-tags",
-               args.remote, dest, timeout=7200)
+    proc = git(dest, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, timeout=7200)
     if proc.returncode:
         shutil.rmtree(dest, ignore_errors=True)
-        print(f"clone failed: {proc.stderr.strip()[-600:]}", file=sys.stderr)
+        print(f"checkout failed: {proc.stderr.strip()[-600:]}", file=sys.stderr)
         return 1
-    git(dest, "tag", tag, "HEAD")
-    print(json.dumps(record(args.journeys, dict(describe(dest), remote=args.remote, how="clone")), indent=2))
-    return 0
+    git(dest, "tag", "-f", label, sha)
+    for note in tried:
+        print(f"note: fell back past {note}", file=sys.stderr)
+    return done("clone", kind)
 
 
-def use(args):
-    if not is_source(args.dir):
-        print(f"{args.dir} is not a liferay-portal checkout (no portal-kernel/ and modules/apps/)",
-              file=sys.stderr)
+def remove(args):
+    root = source_root(args.journeys)
+    dest = os.path.abspath(os.path.join(root, safe(args.label)))
+    if not os.path.isdir(dest):
+        print(f"no {dest}", file=sys.stderr)
         return 1
-    print(json.dumps(record(args.journeys, dict(describe(args.dir), how="given")), indent=2))
+    info = describe(dest)
+    store = info.get("worktree_of")
+    if store:
+        proc = git(store, "worktree", "remove", "--force", dest)
+        if proc.returncode:
+            print(f"git worktree remove failed: {proc.stderr.strip()[-400:]}", file=sys.stderr)
+            return 1
+        git(store, "update-ref", "-d", f"refs/lpp/portal/{safe(args.label)}")
+        print(f"@@REMOVED worktree {dest} of {store}")
+    else:
+        users = [line[9:] for line in git(dest, "worktree", "list", "--porcelain").stdout.splitlines()
+                 if line.startswith("worktree ") and os.path.realpath(line[9:]) != os.path.realpath(dest)]
+        if users:
+            print(f"{dest} is the repository of other worktrees; remove them first: {' '.join(users)}",
+                  file=sys.stderr)
+            return 1
+        shutil.rmtree(dest)
+        print(f"@@REMOVED clone {dest}")
+    saved = journeys_file(args.journeys, "SOURCE.json")
+    if os.path.isfile(saved) and os.path.realpath(json.load(open(saved, encoding="utf-8")).get("path") or "") \
+            == os.path.realpath(dest):
+        os.remove(saved)
     return 0
 
 
@@ -291,13 +533,15 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("locate")
     p.add_argument("--journeys", default="qa/journeys")
-    p = sub.add_parser("clone")
-    p.add_argument("--tag", required=True)
-    p.add_argument("--dest")
+    p = sub.add_parser("checkout")
+    p.add_argument("--repo", help="a liferay-portal(-ee) repository of the user's to add the worktree from")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--tag", help="a release tag, such as 2025.q1.14 (default: the probed portal's build)")
+    group.add_argument("--revision", help="a commit or ref (default: the probed portal's build)")
     p.add_argument("--remote", default=EE_REMOTE)
     p.add_argument("--journeys", default="qa/journeys")
-    p = sub.add_parser("use")
-    p.add_argument("dir")
+    p = sub.add_parser("remove")
+    p.add_argument("label")
     p.add_argument("--journeys", default="qa/journeys")
     p = sub.add_parser("fetch-fix")
     p.add_argument("--repo", required=True)
@@ -312,7 +556,7 @@ def main():
     p.add_argument("--path", action="append", default=[])
     p.add_argument("--max-per-path", type=int, default=300)
     args = parser.parse_args()
-    return {"locate": locate, "clone": clone, "use": use, "fetch-fix": fetch_fix, "history": history}[args.command](args)
+    return {"locate": locate, "checkout": checkout, "remove": remove, "fetch-fix": fetch_fix, "history": history}[args.command](args)
 
 
 if __name__ == "__main__":
