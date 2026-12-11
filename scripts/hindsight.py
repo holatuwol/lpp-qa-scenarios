@@ -345,7 +345,10 @@ def main():
     r.add_argument("--days", type=int, default=365)
     r.add_argument("--out")
     args = parser.parse_args()
-    return freeze(args) if args.command == "freeze" else reveal(args)
+    code = freeze(args) if args.command == "freeze" else reveal(args)
+    if code == 0:
+        summarize.refresh_after([args.dir])  # batches and hindsight marks changed
+    return code
 
 
 if __name__ == "__main__":

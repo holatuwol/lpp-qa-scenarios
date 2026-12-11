@@ -41,7 +41,8 @@ qa/journeys/
   ENV.json                       the last probe: portal URL, version and hotfixes, the commit it runs, channels
   SOURCE.json                    the Liferay source the skill reads: its folder in qa/source/ and where it came from
   SUMMARY.md                     one row per script across tickets; regressions and new bugs first
-  SCENARIOS.md                   every scenario under test, in plain words
+  SCENARIOS.md                   every scenario under test, in plain words, with its latest result and the run
+                                 (portal version and hotfix) it comes from; rewritten after every run
   <KEY>/
     REPORT.md                    start here: results, analysis, front matter (mode, cutoff, portal)
     SCENARIOS.md                 what each script tests, its batch and its latest result

@@ -34,6 +34,9 @@ snapshots of the Publications state, and the checks (see traces.py; missed.py re
 .mjs, CLEANUP_MODE for .groovy). Kept data is listed in <script dir>/KEPT.tsv;
 cleanup.py removes it later.
 
+After the run, the SCENARIOS.md of each ticket that ran and the root one are
+rewritten with the latest results (summarize.py; "@@SUMMARIZED <file>").
+
 Exit codes: 0 every script ran, 1 a script raised an error or gave no verdict,
 2 the portal could not be reached or sign-in failed, 3 the script console is
 disabled, 4 a browser script could not start (run setup_browser.py).
@@ -53,7 +56,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hotfix  # noqa: E402
 import liferay  # noqa: E402
+import summarize  # noqa: E402
 import traces  # noqa: E402
+
+TOUCHED = []  # ticket folders whose scripts ran: their summaries are refreshed at the end
 
 RUNNABLE = (".groovy", ".py", ".mjs")
 
@@ -250,6 +256,8 @@ def main():
             print(f"skipped {path}: not a {', '.join(RUNNABLE)} file")
             continue
         script_dir, name = os.path.split(os.path.abspath(path))
+        if script_dir not in TOUCHED:
+            TOUCHED.append(script_dir)
         label_dir = os.path.join(script_dir, "runs", args.label) if args.label else None
         if label_dir:
             os.makedirs(label_dir, exist_ok=True)
@@ -317,4 +325,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    finally:
+        # The latest results changed: rewrite the tickets' SCENARIOS.md and the root one.
+        summarize.refresh_after(TOUCHED)
+    sys.exit(code)

@@ -86,7 +86,7 @@ qa/journeys/
   SOURCE.json                   the Liferay source to read: its qa/source folder, build, and the repository it is a worktree of (source.py checkout)
   README.md                     how to resume, rerun and extend this work (copied from assets/README.md)
   SUMMARY.md                    one row per script, across all tickets
-  SCENARIOS.md                  every scenario under test, across all tickets (generated)
+  SCENARIOS.md                  every scenario under test, across all tickets, with the run each result is from (generated)
   <KEY>/
     ticket.md                   readable extract of the Jira JSON; blind modes: as of the cutoff (generated)
     CUTOFF.json                 analyze_fix.py --print-cutoff output: cutoff, at, fix commits (blind modes; generated)
@@ -406,7 +406,7 @@ Then summarize the scenarios:
 python3 -I SKILL_DIR/scripts/summarize.py --root qa/journeys
 ```
 
-It writes `qa/journeys/<KEY>/SCENARIOS.md` (for each script: scenario, hypothesis, setup, steps, expected and broken behavior, how it is decided, channels, latest result) and `qa/journeys/SCENARIOS.md` (one table across tickets). Each `HEADER` line it prints names a script whose header has a missing field or a leftover `{{placeholder}}`: fill it in from what the script actually does, and rerun until there are none. Never edit `SCENARIOS.md` by hand. Link it from the top of `REPORT.md`.
+It writes `qa/journeys/<KEY>/SCENARIOS.md` (for each script: scenario, hypothesis, setup, steps, expected and broken behavior, how it is decided, channels, latest result) and `qa/journeys/SCENARIOS.md` (one table across every ticket, rebuilt on every call even when keys limit which tickets' files are rewritten, with the run label each result comes from, and a note when the results come from different runs). `run.py` refreshes both after every run (`@@SUMMARIZED`), and `hindsight.py` after freeze and reveal, so the results follow every run; run `summarize.py` yourself after writing or changing script headers, and to list header problems (`@@SUMMARIZED` only counts them). Each `HEADER` line it prints names a script whose header has a missing field or a leftover `{{placeholder}}`: fill it in from what the script actually does, and rerun until there are none. Never edit `SCENARIOS.md` by hand. Link it from the top of `REPORT.md`.
 
 Then rebuild `qa/journeys/SUMMARY.md` from all the `REPORT.md` files: one row per script, with the ticket, script, verdict and a one-line note. Put at the top, in this order: `REGRESSION` outcomes and new side signals from comparisons, then `REPRODUCED` and `STILL_OPEN` related scripts (candidate new bugs).
 
@@ -531,7 +531,7 @@ This is what a plain run does for every ticket that already has scripts (see "Wh
    ```
 
    Pass `--versions` when both portals should have the fix (an upgrade, or a newer hotfix that includes it): then `reproduce` reads `STILL_FIXED` or `REGRESSION` (broken again). Without it, the earlier label is the portal without the fix (step 8). Whether a portal has the fix is in its `ENV.json`: `fix_keys` (the fix key in the installed hotfix's `fixed-issues`) first, then the fingerprints of the changed code, which confirm the fixed code is what runs.
-5. **Report:** add a `## Version Runs` section to `REPORT.md` with one row per label (version, hotfixes, date, verdict counts) and what changed between them, and rebuild `SUMMARY.md`. Do not touch `## Prediction Score`: a new version is not a new prediction. A regression found only on a later version still counts as a hit for a frozen script that predicted it; note it there with the version.
+5. **Report:** add a `## Version Runs` section to `REPORT.md` with one row per label (version, hotfixes, date, verdict counts) and what changed between them, and rebuild `SUMMARY.md`. `run.py` has already refreshed both `SCENARIOS.md` files with the new label's results (`@@SUMMARIZED`). Do not touch `## Prediction Score`: a new version is not a new prediction. A regression found only on a later version still counts as a hit for a frozen script that predicted it; note it there with the version.
 
 ## Stopping the Results Server
 
