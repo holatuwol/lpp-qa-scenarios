@@ -36,9 +36,9 @@ checkout   makes <root>/<label> at the build, or reuses it when it is already th
            working tree, so ask the user first. Without --repo, a worktree of a clone
            under <root> (or a legacy ~/.cache/lpp-qa-scenarios clone) that already
            holds the build, else a shallow clone (depth 1, no history; about 2 GB, a
-           minute) of --remote. Records the result in SOURCE.json, and warns
-           (@@WARN) when a source-formatter.properties in the current directory does
-           not exclude <root>.
+           minute) of --remote. Records the result in SOURCE.json, and adds
+           <root>/** to source.formatter.excludes in a source-formatter.properties in
+           the current directory, when nothing there covers it (@@EDITED).
 remove     deletes <root>/LABEL: a worktree with git worktree remove (and its
            refs/lpp/portal ref), a clone by deleting it, unless worktrees still use it.
 fetch-fix  a shallow clone has no history, so the fix commits are not in it. Finds
@@ -294,16 +294,51 @@ def ignore_root(root):
         f.write("# Liferay source checked out by the lpp-qa-scenarios skill (source.py)\n" + entry + "\n")
 
 
-def warn_formatter(root):
-    props = "source-formatter.properties"
+FORMATTER_KEY = "source.formatter.excludes"
+
+
+def exclude_from_formatter(root, props="source-formatter.properties"):
+    """Add <root>/** to the project's source.formatter.excludes, so that Liferay's source
+    formatter (./gradlew formatSource) does not scan the Liferay source checked out there.
+    Keeps the list's order and layout: one entry per line, continued with a backslash."""
     if not os.path.isfile(props):
         return
-    rel = os.path.relpath(root).replace(os.sep, "/")
-    top = rel.split("/")[0]
-    text = open(props, encoding="utf-8").read()
-    if not re.search(r"(^|[\s,=\\])(" + re.escape(rel) + "|" + re.escape(top) + r")/\*\*", text):
-        print(f"@@WARN {props} does not exclude {rel}/**: Liferay's source formatter may scan the "
-              f"Liferay source there; add {rel}/** to source.formatter.excludes", file=sys.stderr)
+    entry = os.path.relpath(root).replace(os.sep, "/") + "/**"
+    with open(props, encoding="utf-8") as f:
+        text = f.read()
+    lines = text.split("\n")
+    key = re.compile(r"^(\s*)" + re.escape(FORMATTER_KEY) + r"\s*[=:]\s*(.*)$")
+    at = next((i for i, line in enumerate(lines) if key.match(line)), None)
+    if at is None:
+        # No such property yet: add it at the end, after a blank line.
+        tail = [""] if text.endswith("\n") else []
+        body = lines[:-1] if tail else lines
+        lines = body + ([""] if any(line.strip() for line in body) else []) \
+            + [f"{FORMATTER_KEY}=\\", f"    {entry}"] + tail
+    else:
+        indent, first = key.match(lines[at]).groups()
+        values, end = [first], at
+        while values[-1].endswith("\\") and end + 1 < len(lines):
+            values[-1] = values[-1][:-1]
+            end += 1
+            values.append(lines[end].strip())
+        if values[-1].endswith("\\"):
+            values[-1] = values[-1][:-1]
+        items = [v.strip() for v in ",".join(values).split(",") if v.strip()]
+        parts = entry.split("/")
+        covered = {"/".join(parts[:n]) + "/**" for n in range(1, len(parts))} | {entry}
+        if covered & set(items):
+            return
+        position = next((n for n, item in enumerate(items) if item > entry), len(items))
+        items.insert(position, entry)
+        pad = (lines[at + 1][: len(lines[at + 1]) - len(lines[at + 1].lstrip())]
+               if end > at else indent + "    ")
+        block = [f"{indent}{FORMATTER_KEY}=\\"] + [pad + item + (",\\" if n < len(items) - 1 else "")
+                                                   for n, item in enumerate(items)]
+        lines[at:end + 1] = block
+    with open(props, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    print(f"@@EDITED {props}: added {entry} to {FORMATTER_KEY}", file=sys.stderr)
 
 
 def fetch_build(repo, candidates, label, remote, depth):
@@ -337,7 +372,7 @@ def checkout(args):
 
     def done(how, kind, store=None):
         info = dict(describe(dest), how=how, revision_kind=kind, store=store, **extra)
-        warn_formatter(root)
+        exclude_from_formatter(root)
         print(json.dumps(record(args.journeys, info), indent=2))
         return 0
 

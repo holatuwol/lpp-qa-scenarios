@@ -23,18 +23,22 @@ Start Claude Code in the repository (the folder that holds `qa/`) and say what y
 | Use a Liferay repository you already have | "Use lpp-qa-scenarios with the source at ~/dev/projects/liferay-portal-ee" (or pass `--source <path>`): a worktree of it at the portal's build goes in `qa/source/`. |
 | Read a release tag instead of the portal's build | "Use lpp-qa-scenarios with tag 2025.q1.15" (or pass `--tag 2025.q1.15`). |
 | See which source is in use | "Which Liferay source is lpp-qa-scenarios using?" |
+| Remove the source of an old build | "Use lpp-qa-scenarios to remove the source for 2025.q1.14-hotfix-661" (or `source.py remove <label>`, see "Liferay Source"). |
 | Remove the test data the scripts kept | "Use lpp-qa-scenarios to clean up the data kept for LPP-12345." |
 
-The skill reads the state from the files below, so a new session needs no other context. Before it changes anything it asks the questions that matter: the prediction mode, what to do with test data, whether to run against a portal that is not local, and, the first time outside a Liferay source checkout, where the source is (see "Liferay Source").
+The skill reads the state from the files below, so a new session needs no other context. Before it changes anything it asks the questions that matter: the prediction mode, what to do with test data, whether to run against a portal that is not local, and, the first time a build needs its source, whether to make it from a Liferay repository of yours or to clone it (see "Liferay Source").
 
 ## Where Things Are
 
 ```
+qa/.gitignore                    lists source/, so the Liferay source stays out of git (added by the skill)
+qa/source/<label>/               the Liferay source at the portal's exact build, one folder per build
+                                 (such as 2025.q1.14-hotfix-922): a worktree of your repository, or a clone
 qa/scenarios/<KEY>.json          the Jira exports (input; never edited)
 qa/scenarios/MISSED.tsv          which earlier ticket each missed LPP was missed from (you may edit it)
 qa/journeys/
   README.md                      this file
-  ENV.json                       the last probe: portal URL, version and hotfixes, channels
+  ENV.json                       the last probe: portal URL, version and hotfixes, the commit it runs, channels
   SOURCE.json                    the Liferay source the skill reads: its folder in qa/source/ and where it came from
   SUMMARY.md                     one row per script across tickets; regressions and new bugs first
   SCENARIOS.md                   every scenario under test, in plain words
@@ -57,7 +61,9 @@ qa/journeys/
 
 The skill reads Liferay's source to write scripts against APIs that exist in the version under test, and to analyze each fix: what it changed, what reaches it, and where the same bug may still live. Running existing scripts does not need it; writing new ones and revealing (scored mode) do.
 
-**Where it lives.** In `qa/source/<label>`, at exactly the code the portal runs. Every probe records that commit (`revision` in `ENV.json`): a hotfix archive's `hotfix.json` names the build (`id`) and the commit it was built from (`git-revision`), which holds the hotfix's own changes; without a hotfix, it is the release tag. The label is the probe's, such as `2025.q1.14-hotfix-922`, so each build gets its own folder. The skill adds `source/` to `qa/.gitignore`. When the skill runs inside a liferay-portal checkout, that checkout is the source instead: it is the code you are working on.
+**Where it lives.** In `qa/source/<label>`, at exactly the code the portal runs, as ordinary files: the skill reads and searches them directly. The label is the probe's, such as `2025.q1.14-hotfix-922`, so each build gets its own folder. When the skill runs inside a liferay-portal checkout, that checkout is the source instead: it is the code you are working on.
+
+**Which commit that is.** Every probe records it (`revision` in `ENV.json`). A hotfix archive's `hotfix.json` names the build (`id`) and the commit it was built from (`git-revision`), which holds the hotfix's own changes that the release tag lacks. The skill uses that commit; when it cannot be fetched, the `fix-pack-fix-<build id>` tag; without a hotfix, the release tag (such as `2025.q1.14`). When a hotfix is installed but its `hotfix.json` cannot be read (no script console), the skill says that the release tag would lack the hotfix's changes. Probes recorded before this existed get the commit worked out from the hotfix data they already hold.
 
 **Where the files come from**, best first:
 
@@ -66,11 +72,18 @@ The skill reads Liferay's source to write scripts against APIs that exist in the
 3. **A shallow clone** of the build from `liferay/liferay-portal-ee` into `qa/source/<label>`: about 2 GB and a minute or so. Later builds can be worktrees of it.
 4. **No source:** the scripts are written against long-standing APIs only, unchecked, and there is no fix analysis or reveal. Reports say so.
 
-The choice is recorded in `SOURCE.json`. When the portal gets another hotfix, the next run makes that build's folder; scripts that already exist are simply run again. If your project runs Liferay's source formatter, add `qa/source/**` to `source.formatter.excludes` (the skill warns when it is missing).
+The choice is recorded in `SOURCE.json`. When the portal gets another hotfix, the next run makes that build's folder; scripts that already exist are simply run again.
+
+**Keeping it out of your project's tools.** A build's source is about 112,000 files. When the skill makes `qa/source/`, it:
+
+- adds `source/` to `qa/.gitignore` (creating the file), so `git status` and commits leave it out;
+- adds `qa/source/**` to `source.formatter.excludes` in the project's `source-formatter.properties`, when the project has one and nothing there covers it yet, so `./gradlew formatSource` does not scan or reformat Liferay's code. It keeps the list's order and layout. Both are changes to your project's files: commit them with your other changes, or revert them if you prefer.
+
+Editors and language servers may still index the folder; exclude `qa/source` in their settings if they slow down.
 
 **What it needs.** SSH access to `git@github.com:liferay/liferay-portal-ee.git` for the clone or the build fetch, and the GitHub CLI signed in (`gh auth status`) to find fix commits.
 
-**What a shallow clone lacks, and how the skill makes up for it.** It (and a worktree of it) holds the build's code but no history, so:
+**What a shallow clone lacks, and how the skill makes up for it.** A worktree of your full repository has the whole history, so the skill can tell whether a fix commit, or a backported copy of it, is in the build. A shallow clone (and a worktree of one) holds the build's code but no history, so:
 
 - before analyzing a fix, the skill finds the fix's commits by ticket key in the public `liferay/liferay-portal` (where master commits keep the same ids) and fetches just those, with their parents. A fix that exists only in EE cannot be found that way: the skill asks you for its commit ids.
 - for a reveal (scored mode, after the freeze), it fetches the later commits that touch the fix's files or mention its key, from the public repository's main branch. Commits that exist only on release branches are missed, and the score says so.
@@ -78,7 +91,7 @@ The choice is recorded in `SOURCE.json`. When the portal gets another hotfix, th
 
 **Which hotfix has which fix.** Each hotfix archive lists the issues it fixes (`fixed-issues` in its `hotfix.json`). The portal does not show that list anywhere, so the skill has the portal read it from its own hotfix archives, through the script console, and records it with every run. `COMPARE` headers show it per portal (`LPD-83318 ✅ listed`). Hotfixes name the fix tickets (LPD), rarely the LPP itself. To check by hand: `python3 -I $S/hotfix.py LPD-83318`.
 
-**Removing a build's source.** `python3 -I $S/source.py remove <label>`: it unregisters a worktree from its repository (and drops its ref), and deletes a clone unless worktrees still use it. Deleting a worktree folder by hand leaves an entry in its repository until `git worktree prune`.
+**Removing a build's source.** `python3 -I $S/source.py remove <label>`: it unregisters a worktree from its repository (and drops its `refs/lpp/portal/<label>` ref), and deletes a clone unless worktrees still use it. Deleting a worktree folder by hand leaves an entry in its repository until `git worktree prune`. The `.gitignore` and formatter entries stay, for the next build.
 
 ## Prediction Modes
 
