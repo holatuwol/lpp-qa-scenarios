@@ -74,10 +74,10 @@ The skill reads Liferay's source to write scripts against APIs that exist in the
 
 The choice is recorded in `SOURCE.json`. When the portal gets another hotfix, the next run makes that build's folder; scripts that already exist are simply run again.
 
-**Keeping it out of your project's tools.** A build's source is about 112,000 files. When the skill makes `qa/source/`, it:
+**Keeping it out of your project's tools.** A build's source is about 112,000 files. The skill:
 
 - adds `source/` to `qa/.gitignore` (creating the file), so `git status` and commits leave it out;
-- adds `qa/source/**` to `source.formatter.excludes` in the project's `source-formatter.properties`, when the project has one and nothing there covers it yet, so `./gradlew formatSource` does not scan or reformat Liferay's code. It keeps the list's order and layout. Both are changes to your project's files: commit them with your other changes, or revert them if you prefer.
+- adds `qa/**` to `source.formatter.excludes` in the project's `source-formatter.properties`, when the project has one and nothing there covers it yet (it does this on every run, source or not). Liferay's source formatter (`./gradlew formatSource`) must leave `qa/` alone: besides Liferay's own code in `qa/source/`, it holds the Jira exports, whose hash tells the skill when an export changed, and the scripts, whose hashes freeze the predictions in scored mode, so a reformat would make them look changed. The skill keeps the list's order and layout. Both are changes to your project's files: commit them with your other changes, or revert them if you prefer.
 
 Editors and language servers may still index the folder; exclude `qa/source` in their settings if they slow down.
 

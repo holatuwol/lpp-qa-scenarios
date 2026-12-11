@@ -161,7 +161,7 @@ qa/journeys/
    python3 -I SKILL_DIR/scripts/source.py checkout [--repo <repository>] [--tag <tag> | --revision <commit>]
    ```
 
-   It checks out the probed build (or `--tag`, `--revision`) into `qa/source/<label>`, adds `source/` to `qa/.gitignore` and `qa/source/**` to the project's `source.formatter.excludes` (when it has a `source-formatter.properties` that does not cover it), records it in `SOURCE.json`, and reuses the folder when it is already there. When no `--tag` or `--revision` is given, it falls back from the hotfix's `git-revision` to its `fix-pack-fix-<build id>` tag to the release tag, each fallback printed as a `note:`. With `hints.portal_revision_warning`, tell the user the source would be the release tag without the hotfix's changes. On `@@EDITED`, tell the user that it added `qa/source/**` to `source.formatter.excludes` in their `source-formatter.properties`, so that `./gradlew formatSource` leaves the Liferay source alone; it is their file to commit or revert.
+   It checks out the probed build (or `--tag`, `--revision`) into `qa/source/<label>`, adds `source/` to `qa/.gitignore`, excludes `qa/**` from the project's source formatter (`source.py exclude`, step 2), records it in `SOURCE.json`, and reuses the folder when it is already there. When no `--tag` or `--revision` is given, it falls back from the hotfix's `git-revision` to its `fix-pack-fix-<build id>` tag to the release tag, each fallback printed as a `note:`. With `hints.portal_revision_warning`, tell the user the source would be the release tag without the hotfix's changes. On `@@EDITED`, tell the user that it added `qa/**` to `source.formatter.excludes` in their `source-formatter.properties` (step 2).
 
    Where the files come from, in this order:
    - **A worktree of the user's repository** (`--repo`): `locate` lists the candidates in `stores` (`$LIFERAY_PORTAL_SRC`, `~/dev/projects/liferay-portal-ee`, preferred since it has every fix, then `~/dev/projects/liferay-portal`, and the repository recorded earlier), each with `has_build`. **Ask the user once** before using one, naming it and what it writes: a worktree entry and a `refs/lpp/portal/<label>` ref in its `.git`, and, when `has_build` is false, a fetch of the build from `git@github.com:liferay/liferay-portal-ee.git` (a few MB into a full repository). It never touches the repository's working tree or branches. A few seconds and about 1.5 GB of files, no clone. With `--source DIR` from the user, use `--repo DIR` without asking. The skill is shared: keep this order, and do not add paths of your own machine.
@@ -205,9 +205,10 @@ Then copy the guide for people who resume this work in a later session, replacin
 
 ```bash
 cp SKILL_DIR/assets/README.md qa/journeys/README.md
+python3 -I SKILL_DIR/scripts/source.py exclude
 ```
 
-Do this on every run, including `--more` and reruns. Never edit the copy: change `SKILL_DIR/assets/README.md` when the workflow changes.
+Do this on every run, including `--more` and reruns. Never edit the copy: change `SKILL_DIR/assets/README.md` when the workflow changes. `exclude` adds `qa/**` to `source.formatter.excludes` in the project's `source-formatter.properties`, when it has one and nothing there covers `qa/` yet, and drops entries it now covers (such as `qa/source/**`). Liferay's source formatter (`./gradlew formatSource`) must not touch anything in `qa/`: reformatting a frozen script changes its hash and unfreezes the prediction (step 8a), reformatting a Jira export changes its `source_sha`, and `qa/source/` is Liferay's own code. On `@@EDITED`, tell the user once that their `source-formatter.properties` changed and why; it is their file to commit or revert.
 
 Then, unless the user passed `--no-serve`, serve the output so it can be browsed while you work:
 

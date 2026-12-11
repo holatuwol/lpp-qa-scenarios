@@ -6,6 +6,7 @@ clone.
 Usage:
     source.py locate [--journeys qa/journeys]
     source.py checkout [--repo DIR] [--tag TAG | --revision REF] [--remote URL] [--journeys qa/journeys]
+    source.py exclude [--journeys qa/journeys]
     source.py remove LABEL [--journeys qa/journeys]
     source.py fetch-fix --repo DIR --key LPD-12345 [...] [--commit SHA ...]
     source.py history --repo DIR --since ISO [--until ISO] [--key KEY ...] (--fix-json FIX.json | --path P ...)
@@ -36,9 +37,12 @@ checkout   makes <root>/<label> at the build, or reuses it when it is already th
            working tree, so ask the user first. Without --repo, a worktree of a clone
            under <root> (or a legacy ~/.cache/lpp-qa-scenarios clone) that already
            holds the build, else a shallow clone (depth 1, no history; about 2 GB, a
-           minute) of --remote. Records the result in SOURCE.json, and adds
-           <root>/** to source.formatter.excludes in a source-formatter.properties in
-           the current directory, when nothing there covers it (@@EDITED).
+           minute) of --remote. Records the result in SOURCE.json, and runs exclude.
+exclude    adds qa/** (the folder that holds <journeys>) to source.formatter.excludes
+           in a source-formatter.properties in the current directory, when nothing
+           there covers it, dropping entries it covers (@@EDITED): Liferay's source
+           formatter must not touch the Liferay source, the Jira exports or the
+           (hashed, frozen) scripts. Does nothing without that file.
 remove     deletes <root>/LABEL: a worktree with git worktree remove (and its
            refs/lpp/portal ref), a clone by deleting it, unless worktrees still use it.
 fetch-fix  a shallow clone has no history, so the fix commits are not in it. Finds
@@ -297,13 +301,20 @@ def ignore_root(root):
 FORMATTER_KEY = "source.formatter.excludes"
 
 
-def exclude_from_formatter(root, props="source-formatter.properties"):
-    """Add <root>/** to the project's source.formatter.excludes, so that Liferay's source
-    formatter (./gradlew formatSource) does not scan the Liferay source checked out there.
-    Keeps the list's order and layout: one entry per line, continued with a backslash."""
+def exclude_from_formatter(journeys, props="source-formatter.properties"):
+    """Add the folder that holds <journeys> (qa/**) to the project's
+    source.formatter.excludes, so that Liferay's source formatter (./gradlew
+    formatSource) leaves alone everything the skill keeps there: the Liferay source in
+    qa/source, the Jira exports (their hash tells a changed export), and the scripts
+    (frozen predictions are hashed, so a reformat would unfreeze them). Keeps the list's
+    order and layout, one entry per line continued with a backslash, and drops entries
+    the new one covers (such as qa/source/**)."""
     if not os.path.isfile(props):
         return
-    entry = os.path.relpath(root).replace(os.sep, "/") + "/**"
+    folder = os.path.dirname(os.path.relpath(os.path.normpath(journeys))).replace(os.sep, "/")
+    if not folder or folder.startswith(".."):
+        return  # <journeys> is not inside a folder of the project: nothing safe to exclude
+    entry = folder + "/**"
     with open(props, encoding="utf-8") as f:
         text = f.read()
     lines = text.split("\n")
@@ -329,6 +340,7 @@ def exclude_from_formatter(root, props="source-formatter.properties"):
         covered = {"/".join(parts[:n]) + "/**" for n in range(1, len(parts))} | {entry}
         if covered & set(items):
             return
+        items = [item for item in items if not item.startswith(folder + "/")]  # now covered
         position = next((n for n, item in enumerate(items) if item > entry), len(items))
         items.insert(position, entry)
         pad = (lines[at + 1][: len(lines[at + 1]) - len(lines[at + 1].lstrip())]
@@ -372,7 +384,7 @@ def checkout(args):
 
     def done(how, kind, store=None):
         info = dict(describe(dest), how=how, revision_kind=kind, store=store, **extra)
-        exclude_from_formatter(root)
+        exclude_from_formatter(args.journeys)
         print(json.dumps(record(args.journeys, info), indent=2))
         return 0
 
@@ -436,6 +448,11 @@ def checkout(args):
     for note in tried:
         print(f"note: fell back past {note}", file=sys.stderr)
     return done("clone", kind)
+
+
+def exclude(args):
+    exclude_from_formatter(args.journeys)
+    return 0
 
 
 def remove(args):
@@ -575,6 +592,8 @@ def main():
     group.add_argument("--revision", help="a commit or ref (default: the probed portal's build)")
     p.add_argument("--remote", default=EE_REMOTE)
     p.add_argument("--journeys", default="qa/journeys")
+    p = sub.add_parser("exclude")
+    p.add_argument("--journeys", default="qa/journeys")
     p = sub.add_parser("remove")
     p.add_argument("label")
     p.add_argument("--journeys", default="qa/journeys")
@@ -591,7 +610,7 @@ def main():
     p.add_argument("--path", action="append", default=[])
     p.add_argument("--max-per-path", type=int, default=300)
     args = parser.parse_args()
-    return {"locate": locate, "checkout": checkout, "remove": remove, "fetch-fix": fetch_fix, "history": history}[args.command](args)
+    return {"locate": locate, "checkout": checkout, "exclude": exclude, "remove": remove, "fetch-fix": fetch_fix, "history": history}[args.command](args)
 
 
 if __name__ == "__main__":
