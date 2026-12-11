@@ -20,6 +20,15 @@ img { max-width: 100%; }
 <body>
 <nav><a href="/">qa/journeys</a> · <a href="./">this folder</a> · <a href="{{.OriginalReq.URL.Path}}?raw=1">raw</a></nav>
 {{if $doc.Meta}}<dl class="meta">{{range $k, $v := $doc.Meta}}<dt>{{$k}}</dt><dd>{{$v}}</dd>{{end}}</dl>{{end}}
-{{markdown $doc.Body}}
+{{- /*
+  The Markdown renderer passes raw HTML through, so a placeholder such as <site id> or
+  <title> in a report became a real tag: unknown ones hid their text, and <title>,
+  <textarea>, <script> or <style> swallowed the rest of the page. Escape every tag,
+  then restore only those the Markdown renderer itself writes; placeholders show as text.
+*/ -}}
+{{- $html := markdown $doc.Body -}}
+{{- $html = regexReplaceAll "<(/?[A-Za-z][^<>]*)>" $html "&lt;${1}&gt;" -}}
+{{- $html = regexReplaceAll "&lt;(/?(?:p|h[1-6]|a|em|strong|code|pre|ul|ol|li|blockquote|table|thead|tbody|tr|th|td|hr|br|img|del|input|sup|sub|dl|dt|dd)(?:\\s[^<>]*?)?/?)&gt;" $html "<${1}>" -}}
+{{$html}}
 </body>
 </html>
