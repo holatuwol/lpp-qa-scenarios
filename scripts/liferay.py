@@ -206,7 +206,9 @@ class Portal:
             }
         )
         _, page = self._request(
-            f"/group/control_panel/manage?{query}",
+            # /en/: the console page is rendered in the session language, and parse_console looks for the
+            # English "Output" label; a script that loaded a localized URL (/ja/...) would otherwise lose its output.
+            f"/en/group/control_panel/manage?{query}",
             {
                 f"{ns}cmd": "runScript",
                 f"{ns}language": "groovy",
