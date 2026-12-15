@@ -95,7 +95,10 @@ class Portal:
 
     @staticmethod
     def _auth_token(page):
-        match = re.search(r"Liferay\.authToken\s*=\s*['\"]([^'\"]+)['\"]", page)
+        # Older portals: Liferay.authToken = '...'; newer ones (2025.q4+): authToken: '...' inside the Liferay object.
+        match = re.search(r"Liferay\.authToken\s*=\s*['\"]([^'\"]+)['\"]", page) or re.search(
+            r"\bauthToken\s*:\s*['\"]([^'\"]+)['\"]", page
+        )
         return match.group(1) if match else None
 
     def login(self):
@@ -113,6 +116,7 @@ class Portal:
                 "p_p_state": "normal",
                 "p_p_mode": "view",
                 f"{ns}javax.portlet.action": "/login/login",
+                f"{ns}jakarta.portlet.action": "/login/login",  # Jakarta portlets (2025.q4+)
                 "p_auth": token,
             }
         )
@@ -197,6 +201,7 @@ class Portal:
                 "p_p_state": "maximized",
                 "p_p_mode": "view",
                 f"{ns}javax.portlet.action": "/server_admin/edit_server",
+                f"{ns}jakarta.portlet.action": "/server_admin/edit_server",  # Jakarta portlets (2025.q4+)
                 "p_auth": token,
             }
         )
