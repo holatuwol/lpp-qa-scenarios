@@ -44,7 +44,8 @@ cleanup.py removes it later.
 After the run, the SCENARIOS.md of each ticket that ran and the root one are
 rewritten with the latest results (summarize.py; "@@SUMMARIZED <file>").
 
-Before the scripts run, the runtime they import (liferay.py, traces.py, browser/lr.mjs, and
+Before the scripts run, the runtime they import (liferay.py, traces.py, browser/lr.mjs), the
+tools to create an instance and remove kept data (instance.py, cleanup.py), and
 node_modules/playwright-core when setup_browser.py has installed it in the skill) is copied
 to <journeys>/lib/ ("@@RUNTIME <dir>"), <journeys> being the nearest folder
 named journeys above each script, so the scripts also run without the skill:
@@ -84,7 +85,7 @@ TOUCHED = []  # ticket folders whose scripts ran: their summaries are refreshed 
 RUNNABLE = (".groovy", ".py", ".mjs")
 
 
-RUNTIME = ("liferay.py", "traces.py", os.path.join("browser", "lr.mjs"))
+RUNTIME = ("liferay.py", "traces.py", "instance.py", "cleanup.py", os.path.join("browser", "lr.mjs"))
 
 RUNTIME_README = """# Runtime of the scenario scripts
 
@@ -117,6 +118,15 @@ lr.docker.environment.service.enabled[mysql]=true).
 Run this way, a script prints its checks and its @@RESULT line, but the run is not
 recorded: no trace, portal log, labelled results or KEPT.tsv (that is the skill's
 run.py).
+
+Two of the skill's tools are copied here too:
+
+    python3 -I qa/journeys/lib/instance.py ensure <name>    # create <name>.localhost (list; delete <name> --yes)
+    python3 -I qa/journeys/lib/cleanup.py --key <KEY>       # list a ticket's kept test data; add --yes to delete it
+    python3 -I qa/journeys/lib/cleanup.py --run-id <id>     # one run (the run=<id> its output starts with)
+
+Scripts keep their test data by default; cleanup.py finds it by the run id in names, in
+the instance LIFERAY_VIRTUAL_HOST (or --virtual-host) names.
 
 Browser parts (.mjs) use node_modules/playwright-core here (copied with the rest) and the
 Chromium build it expects, which Playwright keeps per machine in ~/.cache/ms-playwright
