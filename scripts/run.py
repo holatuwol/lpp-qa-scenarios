@@ -44,6 +44,17 @@ cleanup.py removes it later.
 After the run, the SCENARIOS.md of each ticket that ran and the root one are
 rewritten with the latest results (summarize.py; "@@SUMMARIZED <file>").
 
+Before the scripts run, the runtime they import (liferay.py, traces.py, browser/lr.mjs, and
+node_modules/playwright-core when setup_browser.py has installed it in the skill) is copied
+to <journeys>/lib/ ("@@RUNTIME <dir>"), <journeys> being the nearest folder
+named journeys above each script, so the scripts also run without the skill:
+python3 -I qa/journeys/<KEY>/<script>.py. --copy-runtime DIR only copies it to DIR/lib.
+
+Exit code 5 means a person has to act on the portal first ("@@STOP <what and why>"): the
+portal put a screen between sign-in and everything else (a password change, terms of
+use, a reminder question, email verification). Stop, and tell the user: never complete
+or work around that screen yourself. The runner stops at the first script that prints @@STOP.
+
 Exit codes: 0 every script ran, 1 a script raised an error or gave no verdict,
 2 the portal could not be reached or sign-in failed, 3 the script console is
 disabled, 4 a browser script could not start (run setup_browser.py).
@@ -61,6 +72,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import shutil  # noqa: E402
+
 import hotfix  # noqa: E402
 import liferay  # noqa: E402
 import summarize  # noqa: E402
@@ -69,6 +82,103 @@ import traces  # noqa: E402
 TOUCHED = []  # ticket folders whose scripts ran: their summaries are refreshed at the end
 
 RUNNABLE = (".groovy", ".py", ".mjs")
+
+
+RUNTIME = ("liferay.py", "traces.py", os.path.join("browser", "lr.mjs"))
+
+RUNTIME_README = """# Runtime of the scenario scripts
+
+Copied here by the lpp-qa-scenarios skill (run.py) before every run, from its
+scripts/ folder: do not edit, the next run overwrites it. It lets the scripts in
+qa/journeys/<KEY>/ run without the skill:
+
+    python3 -I qa/journeys/<KEY>/<script>.py
+
+Each .py script finds this folder by walking up from its own folder. Set the portal
+with environment variables (defaults in brackets):
+
+    LIFERAY_URL [http://localhost:8080]    the main instance: its script console runs the Groovy
+    LIFERAY_USER [test@liferay.com], LIFERAY_PASSWORD [test]
+    LIFERAY_VIRTUAL_HOST [none]            run in that portal instance (<name>.localhost)
+    LIFERAY_INSTANCE_USER [test@<host>], LIFERAY_INSTANCE_PASSWORD [test]
+    LR_CLEANUP [always]                    always | on-pass | keep: what happens to the test data
+
+If a script prints a line starting with @@STOP (exit code 5), the portal wants a person to
+act before anyone can sign in: change the admin's password, accept the terms of use, set
+a reminder question or verify an email address. Stop there and tell the user. Do not
+complete that screen, change the password, edit the database or the portal's properties,
+or work around it in any other way; run the script again once the user has dealt with it.
+
+A password change for the admin often comes from the portal's embedded Hypersonic
+database. Consider an actual database instead (MySQL, PostgreSQL, MariaDB, SQL Server or
+DB2; in Liferay Environment Composer, enable one in gradle.properties, such as
+lr.docker.environment.service.enabled[mysql]=true).
+
+Run this way, a script prints its checks and its @@RESULT line, but the run is not
+recorded: no trace, portal log, labelled results or KEPT.tsv (that is the skill's
+run.py).
+
+Browser parts (.mjs) use node_modules/playwright-core here (copied with the rest) and the
+Chromium build it expects, which Playwright keeps per machine in ~/.cache/ms-playwright
+(%LOCALAPPDATA%\\ms-playwright on Windows). On a machine that has never had it, download it
+once (about 150 MB):
+
+    node qa/journeys/lib/node_modules/playwright-core/cli.js install chromium
+"""
+
+
+def stop(e):
+    """A person has to act on the portal first: print the instruction where every reader sees it."""
+    print(f"@@STOP {e}", flush=True)
+    print(f"@@STOP {e}", file=sys.stderr)
+    return liferay.SignInBlocked.EXIT_CODE
+
+
+def journeys_root(path):
+    """The nearest folder named journeys above path (qa/journeys), or None."""
+    folder = os.path.dirname(os.path.abspath(path))
+    while folder != os.path.dirname(folder):
+        if os.path.basename(folder) == "journeys":
+            return folder
+        folder = os.path.dirname(folder)
+    return None
+
+
+def copy_runtime(root):
+    """Copy the runtime the scripts import to <root>/lib, replacing older copies."""
+    lib = os.path.join(root, "lib")
+    for name in RUNTIME:
+        target = os.path.join(lib, name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(os.path.join(liferay.SCRIPTS_DIR, name), target)
+    copy_playwright(lib)
+    with open(os.path.join(lib, "README.md"), "w", encoding="utf-8") as f:
+        f.write(RUNTIME_README)
+    print(f"@@RUNTIME {lib}")
+
+
+def package_version(folder):
+    try:
+        with open(os.path.join(folder, "package.json"), encoding="utf-8") as f:
+            return json.load(f).get("version")
+    except (OSError, ValueError):
+        return None
+
+
+def copy_playwright(lib):
+    """Copy the skill's playwright-core (no dependencies) to <lib>/node_modules when its version
+    differs from the copy there, so lr.mjs finds it without the skill. Chromium is not copied."""
+    source = os.path.join(liferay.SKILL_DIR, "node_modules", "playwright-core")
+    version = package_version(source)
+    if not version:
+        print("@@RUNTIME_NOTE playwright-core is not installed in the skill (setup_browser.py): not copied")
+        return
+    target = os.path.join(lib, "node_modules", "playwright-core")
+    if package_version(target) == version:
+        return
+    shutil.rmtree(target, ignore_errors=True)
+    shutil.copytree(source, target)
+    print(f"@@RUNTIME_PLAYWRIGHT {version} {target}")
 
 
 def natural(name):
@@ -247,8 +357,17 @@ def main():
     parser.add_argument("--cleanup", choices=liferay.CLEANUP_MODES, default=liferay.cleanup_mode(),
                         help="always: delete test data; on-pass: keep it unless the result is "
                              "NOT_REPRODUCED; keep: never delete (default: LR_CLEANUP, else always)")
-    parser.add_argument("scripts", nargs="+")
+    parser.add_argument("--copy-runtime", metavar="DIR",
+                        help="only copy the scripts' runtime to DIR/lib (DIR: qa/journeys), then exit")
+    parser.add_argument("scripts", nargs="*")
     args = parser.parse_args()
+    if args.copy_runtime:
+        copy_runtime(args.copy_runtime)
+        return 0
+    if not args.scripts:
+        parser.error("give scripts or folders to run")
+    for root in sorted({r for r in (journeys_root(p) for p in expand(args.scripts)) if r}):
+        copy_runtime(root)
     os.environ["LR_CLEANUP"] = args.cleanup
     try:
         args.virtual_host = liferay.normalize_virtual_host(args.virtual_host)
@@ -261,6 +380,8 @@ def main():
     try:
         portal.login()
         portal.login_instance()
+    except liferay.SignInBlocked as e:
+        return stop(e)
     except liferay.PortalUnavailable as e:
         print(f"PORTAL_UNAVAILABLE: {e}", file=sys.stderr)
         return 2
@@ -298,6 +419,8 @@ def main():
             except liferay.ConsoleDisabled as e:
                 print(f"SCRIPT_CONSOLE_DISABLED: {e}", file=sys.stderr)
                 return 3
+            except liferay.SignInBlocked as e:
+                return stop(e)
             except liferay.PortalUnavailable as e:
                 print(f"PORTAL_UNAVAILABLE: {e}", file=sys.stderr)
                 return 2
@@ -307,6 +430,10 @@ def main():
                 traces.probe()
                 os.environ.pop(traces.ENV, None)
 
+            blocked = re.search(r"^@@STOP .*$", text, re.M)
+            if blocked:
+                print(blocked.group(0), file=sys.stderr)
+                return liferay.SignInBlocked.EXIT_CODE
             results = re.findall(r"^@@RESULT\s+(\S+)\s*(.*)$", text, re.M)
             verdict, reason = results[-1] if results else ("MISSING", "")
             if path.endswith(".mjs") and code == 4:

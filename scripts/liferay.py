@@ -79,6 +79,50 @@ class ConsoleDisabled(Exception):
     pass
 
 
+# Screens the portal puts between sign-in and everything else, which only a person may complete.
+BLOCKING_SCREENS = {
+    "/c/portal/update_password": "change their password",
+    "/c/portal/update_terms_of_use": "accept the terms of use",
+    "/c/portal/update_reminder_query": "set a password reminder question",
+    "/c/portal/verify_email_address": "verify their email address",
+}
+
+
+# Added to the password-change stop: a portal on Hypersonic tends to ask the admin for it after a fresh start.
+HYPERSONIC_WARNING = (
+    "This often happens when the portal runs on its embedded Hypersonic database. Suggest to the user "
+    "that they consider an actual database instead (MySQL, PostgreSQL, MariaDB, SQL Server or DB2; in "
+    "Liferay Environment Composer, enable one in gradle.properties, such as "
+    "lr.docker.environment.service.enabled[mysql]=true); switching is their decision, not yours."
+)
+
+
+class SignInBlocked(PortalUnavailable):
+    """The portal requires a person to act before this user can sign in (a password change,
+    terms of use, ...). Scripts print it as "@@STOP <message>" and exit with code 5."""
+
+    EXIT_CODE = 5
+
+    def __init__(self, base=None, user=None, path=None, message=None):
+        if message:  # relayed from a browser part's @@STOP line
+            super().__init__(message)
+            return
+        action = BLOCKING_SCREENS.get(path, "complete a screen")
+        super().__init__(
+            f"The portal at {base} requires {user} to {action} before anything else: the sign-in was "
+            f"redirected to {path}. A person has to do this. Do not change the password, accept anything, "
+            "edit the database or the portal's properties, or work around it in any other way. Stop here, "
+            f"tell the user, and ask them to sign in at {base}/c/portal/login as {user}, complete that screen, "
+            "and run the script again." + (" " + HYPERSONIC_WARNING if path == "/c/portal/update_password" else "")
+        )
+
+
+def blocking_screen(url):
+    """The blocking screen's path when url is one, else None."""
+    path = urllib.parse.urlsplit(url or "").path
+    return next((p for p in BLOCKING_SCREENS if path.endswith(p)), None)
+
+
 def env_settings():
     return (
         os.environ.get("LIFERAY_URL", "http://localhost:8080"),
@@ -200,11 +244,16 @@ class Portal:
                 "p_auth": token,
             }
         )
-        self._request(
+        landed, _ = self._request(
             f"/web/guest/home?{query}",
             {f"{ns}login": user, f"{ns}password": password},
             base=base, opener=opener,
         )
+        # A blocking screen shows up as a redirect, after sign-in or on the next page.
+        for url in (landed, self._request("/", base=base, opener=opener)[0]):
+            screen = blocking_screen(url)
+            if screen:
+                raise SignInBlocked(base, user, screen)
 
     def login(self):
         """Sign in to the default instance and check that the script console loads."""
@@ -761,7 +810,13 @@ class Scenario:
         self.vars = {}
 
     def __enter__(self):
-        self.portal.login()
+        try:
+            self.portal.login()
+            self.portal.login_instance()
+        except SignInBlocked as e:
+            print(f"@@STOP {e}", flush=True)
+            print("@@RESULT ERROR sign-in blocked: a person has to act on the portal first (see @@STOP)", flush=True)
+            sys.exit(SignInBlocked.EXIT_CODE)
         print(f"run={self.run_id} url={self.portal.url} user={self.portal.user}"
               + (f" virtualHost={self.portal.virtual_host}" if self.portal.virtual_host else ""), flush=True)
         return self
@@ -824,7 +879,10 @@ class Scenario:
         if not os.path.isabs(script):
             script = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), script)
         code, output = browser(script, portal=self.portal, **params)
-        print(output.rstrip(), flush=True)
+        blocked = re.search(r"^@@STOP (.*)$", output, re.M)
+        print(re.sub(r"(?m)^@@STOP .*\n?", "", output).rstrip(), flush=True)
+        if blocked:
+            raise SignInBlocked(message=blocked.group(1))
         parts = re.findall(r"^@@PART\s+(\S+)", output, re.M)
         part = parts[-1] if parts else None
         if part in (None, "ERROR") or code not in (0,):
@@ -832,7 +890,11 @@ class Scenario:
         return part, output
 
     def __exit__(self, exc_type, exc, tb):
-        if exc is not None:
+        blocked = isinstance(exc, SignInBlocked)
+        if blocked:
+            print(f"@@STOP {exc}", flush=True)
+            self.verdict("ERROR", "sign-in blocked: a person has to act on the portal first (see @@STOP)")
+        elif exc is not None:
             traceback.print_exception(exc_type, exc, tb, file=sys.stdout)
             self.verdict("ERROR", f"{exc_type.__name__}: {exc}")
         elif self.result is None:
@@ -849,4 +911,6 @@ class Scenario:
         else:
             print(f"@@KEPT {self.run_id} cleanup={self.cleanup_mode} result={self.result}", flush=True)
         sys.stdout.flush()
+        if blocked:
+            sys.exit(SignInBlocked.EXIT_CODE)
         return True

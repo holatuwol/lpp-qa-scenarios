@@ -24,7 +24,8 @@ delete  deletes the instance and everything in it; only with --yes, and only whe
 
 Then pass --virtual-host NAME to run.py (or set LIFERAY_VIRTUAL_HOST).
 
-Exit codes: 0 done, 1 the API refused, 2 the portal is unreachable or sign-in failed.
+Exit codes: 0 done, 1 the API refused, 2 the portal is unreachable or sign-in failed,
+5 a person has to act on the portal first ("@@STOP": stop and tell the user).
 Standard library only.
 """
 
@@ -90,6 +91,7 @@ def main():
             parser.error("give the instance's name, for example the ticket key (localhost is the default instance)")
 
     try:
+        console.login()  # a session sign-in tells a blocking screen apart from a refused API
         items = instances(console)
         if args.action == "list":
             for item in items:
@@ -124,6 +126,9 @@ def main():
         portal = wait_for_sign_in(console, host, args.wait)
         print(line(item, portal.url, portal.user, note))
         return 0
+    except liferay.SignInBlocked as e:
+        print(f"@@STOP {e}")
+        return liferay.SignInBlocked.EXIT_CODE
     except liferay.PortalUnavailable as e:
         print(f"PORTAL_UNAVAILABLE: {e}", file=sys.stderr)
         return 2

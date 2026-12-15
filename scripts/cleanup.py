@@ -21,7 +21,8 @@ Data is swept in the instance it was created in: for KEPT.tsv rows, the virtual 
 of the url run.py recorded (a *.localhost host, or the default instance); for --run-id
 and --key, --virtual-host (default LIFERAY_VIRTUAL_HOST, else the default instance).
 
-Exit codes: 0 done, 1 something could not be deleted, 2 the portal is unreachable.
+Exit codes: 0 done, 1 something could not be deleted, 2 the portal is unreachable, 5 a person
+has to act on the portal first ("@@STOP": stop and tell the user).
 Standard library only.
 """
 
@@ -204,6 +205,9 @@ def main():
         portal = liferay.Portal(args.url, args.user, args.password, virtual_host=host)
         try:
             ok, text = portal.groovy(liferay.in_instance(SWEEP_GROOVY), {"ids": ids, "dryRun": not args.yes})
+        except liferay.SignInBlocked as e:
+            print(f"@@STOP {e}")
+            return liferay.SignInBlocked.EXIT_CODE
         except (liferay.PortalUnavailable, liferay.ConsoleDisabled) as e:
             print(f"PORTAL_UNAVAILABLE: {e}", file=sys.stderr)
             return 2

@@ -186,3 +186,18 @@ python3 -I $S/cleanup.py qa/journeys/KEY               # list kept test data; ad
 The portal defaults to `http://localhost:8080` with `test@liferay.com` / `test`. Set `LIFERAY_URL`, `LIFERAY_USER` and `LIFERAY_PASSWORD` to change that.
 
 Scripts run in the main portal instance, or in a separate one the skill asks about and creates: its host name always ends in `.localhost` (`http://lrhc-164477.localhost:8080`, admin `test@lrhc-164477.localhost` / `test`), which browsers resolve to this machine without an `/etc/hosts` entry. Groovy still runs in the main instance's script console (only its administrators have one) and switches to the other instance's company itself; REST, pages and the browser go to the instance's URL. Set `LIFERAY_VIRTUAL_HOST` to pick an instance without `--virtual-host`.
+
+## Running a Script Without the Skill
+
+The scripts import their runtime from `lib/` (`liferay.py`, `traces.py`, `browser/lr.mjs`, `node_modules/playwright-core`), which the skill copies here before every run. So anyone can run one with Python 3 alone, from the repository root:
+
+```bash
+python3 -I qa/journeys/KEY/reproduce.py
+LIFERAY_VIRTUAL_HOST=lrhc-164477 LR_CLEANUP=keep python3 -I qa/journeys/KEY/related-01-....py
+```
+
+If a script prints a line starting with `@@STOP` (exit code 5), the portal wants a person to act before anyone can sign in: change the admin's password, accept the terms of use, set a reminder question or verify an email address. Stop and deal with it yourself (sign in in a browser and complete the screen); whoever runs the script, person or agent, must never change the password or work around the screen. The skill's own runner stops the same way.
+
+> **Hypersonic:** a portal on its embedded Hypersonic database (no database service enabled) often asks the admin to change their password again after a fresh start. Consider an actual database instead: MySQL, PostgreSQL, MariaDB, SQL Server or DB2. In Liferay Environment Composer, enable one in `gradle.properties`, such as `lr.docker.environment.service.enabled[mysql]=true`.
+
+`lib/README.md` lists the environment variables. Such a run prints the checks and the verdict, but records nothing (no trace, portal log, labelled results or `KEPT.tsv`). Browser parts also need the Chromium build Playwright expects, which it keeps per machine; on a machine that never had it, `lib/README.md` gives the one-time download command.

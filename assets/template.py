@@ -16,13 +16,25 @@ Expected (fixed): {{the correct behavior; for regression scripts, the behavior t
 Actual (bug):     {{the broken behavior; for regression scripts, what breaking would look like}}
 Decided by:       {{the exact check that tells the two apart}}
 
-Run:    run.py {{this file}}   (the runner puts scripts/liferay.py on the path)
-Output: ends with one "@@RESULT <VERDICT> <reason>" line.
+Run:    run.py {{this file}}, or without the skill: python3 -I {{this file}} (qa/journeys/lib/README.md)
+Output: ends with one "@@RESULT <VERDICT> <reason>" line. A "@@STOP ..." line (exit code 5) means the
+        portal wants a person to act before sign-in (a password change, terms of use): stop and tell
+        the user; never complete or work around that screen.
 Trace:  send HTTP only through urllib or liferay.Portal, so run.py traces every request;
         s.state(key=value) for state the Publications probe cannot see (SKILL.md, "Writing Scripts").
 """
 
-import liferay
+import os
+import sys
+
+# The skill's runner puts its scripts/ folder first on the path; without it, use the copy
+# in qa/journeys/lib (run.py refreshes it on every run).
+_root = os.path.dirname(os.path.abspath(__file__))
+while _root != os.path.dirname(_root) and not os.path.isfile(os.path.join(_root, "lib", "liferay.py")):
+    _root = os.path.dirname(_root)
+sys.path.append(os.path.join(_root, "lib"))
+
+import liferay  # noqa: E402
 
 with liferay.Scenario("{{KEY}}") as s:
     portal = s.portal

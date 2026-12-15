@@ -191,6 +191,10 @@ def main():
     portal = liferay.Portal(args.url, args.user, args.password)
     try:
         portal.login()
+    except liferay.SignInBlocked as e:
+        print(json.dumps({"stop": str(e)}, indent=2))
+        print(f"@@STOP {e}", file=sys.stderr)
+        return liferay.SignInBlocked.EXIT_CODE
     except liferay.PortalUnavailable as e:
         print(json.dumps({"error": str(e)}, indent=2))
         return 1

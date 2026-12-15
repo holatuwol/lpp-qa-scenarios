@@ -37,7 +37,8 @@ try {
 	({ chromium } = await import('playwright-core'));
 }
 catch (error) {
-	console.log('@@RESULT ERROR playwright-core is not installed; run scripts/setup_browser.py');
+	console.log('@@RESULT ERROR playwright-core is not installed; run the skill\'s scripts/setup_browser.py '
+		+ '(or, without the skill, see qa/journeys/lib/README.md)');
 	process.exit(4);
 }
 
@@ -122,6 +123,30 @@ export function state(kv) {
 	traceEvent({ k: 'state', ch: 'browser', kv: Object.fromEntries(Object.entries(kv).map(([k, v]) => [k, String(v)])) });
 }
 
+// Screens the portal puts between sign-in and everything else, which only a person may complete
+// (the same list as BLOCKING_SCREENS in liferay.py).
+const BLOCKING_SCREENS = {
+	'/c/portal/update_password': 'change their password',
+	'/c/portal/update_terms_of_use': 'accept the terms of use',
+	'/c/portal/update_reminder_query': 'set a password reminder question',
+	'/c/portal/verify_email_address': 'verify their email address',
+};
+
+// Added to the password-change stop (the same text as HYPERSONIC_WARNING in liferay.py).
+const HYPERSONIC_WARNING = 'This often happens when the portal runs on its embedded Hypersonic database. Suggest to the user that they consider an actual database instead (MySQL, PostgreSQL, MariaDB, SQL Server or DB2; in Liferay Environment Composer, enable one in gradle.properties, such as lr.docker.environment.service.enabled[mysql]=true); switching is their decision, not yours.';
+
+// Thrown by login() on a blocking screen: run() prints "@@STOP <message>" and exits with code 5.
+export class SignInBlocked extends Error {
+	constructor(user, screen) {
+		super(`The portal at ${URL} requires ${user} to ${BLOCKING_SCREENS[screen]} before anything else: the sign-in was ` +
+			`redirected to ${screen}. A person has to do this. Do not change the password, accept anything, edit the ` +
+			`database or the portal's properties, or work around it in any other way. Stop here, tell the user, and ask ` +
+			`them to sign in at ${URL}/c/portal/login as ${user}, complete that screen, and run the script again.` +
+			(screen === '/c/portal/update_password' ? ` ${HYPERSONIC_WARNING}` : ''));
+		this.name = 'SignInBlocked';
+	}
+}
+
 // Sign in through the real login form. Use for any user (pass email/password).
 export async function login(page, email = USER, password = PASSWORD) {
 	trace(page.context(), email);
@@ -130,7 +155,13 @@ export async function login(page, email = USER, password = PASSWORD) {
 	await page.locator(`#${LOGIN_NS}password`).first().fill(password);
 	// The form is "loginForm" in 7.4 / DXP 202x and "fm" in older versions.
 	await page.locator(`#${LOGIN_NS}loginForm button[type=submit], #${LOGIN_NS}fm button[type=submit]`).first().click();
-	await page.waitForFunction(() => window.themeDisplay && themeDisplay.isSignedIn(), null, { timeout: 30000 });
+	await page.waitForFunction(
+		(screens) => (window.themeDisplay && themeDisplay.isSignedIn()) || screens.some((s) => location.pathname.endsWith(s)),
+		Object.keys(BLOCKING_SCREENS), { timeout: 30000 });
+	const screen = Object.keys(BLOCKING_SCREENS).find((s) => new globalThis.URL(page.url()).pathname.endsWith(s));
+	if (screen) {
+		throw new SignInBlocked(email, screen);
+	}
 }
 
 // Every <img> in the page and all its frames (review screens often render in iframes).
@@ -275,6 +306,10 @@ export async function run(key, body, { signIn = true, locale = 'en-US', headless
 		}
 	}
 	catch (error) {
+		if (error instanceof SignInBlocked) {
+			console.log(`@@STOP ${error.message}`);
+			process.exitCode = 5;
+		}
 		console.log(error && error.stack ? error.stack : String(error));
 		try {
 			await shot(page, 'error');

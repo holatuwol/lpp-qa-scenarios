@@ -12,7 +12,8 @@ hotfix fixes, read through the script console from the hotfix archives), the com
 running code was built from ("revision": the hotfix's build id and git-revision, else the
 release tag; source.py checkout checks it out), and, with --source, the source checkout's branch, commit
 and commit date, to compare with the portal version.
-Exit codes: 0 probed, 2 the portal could not be reached or sign-in failed.
+Exit codes: 0 probed, 2 the portal could not be reached or sign-in failed, 5 a person has
+to act on the portal first ("stop" in the report, "@@STOP" on stderr: stop and tell the user).
 Standard library only.
 """
 
@@ -66,6 +67,12 @@ def main():
 
     try:
         portal.login()
+        portal.login_instance()
+    except liferay.SignInBlocked as e:
+        report["stop"] = str(e)
+        print(json.dumps(report, indent=2))
+        print(f"@@STOP {e}", file=sys.stderr)
+        return liferay.SignInBlocked.EXIT_CODE
     except liferay.PortalUnavailable as e:
         report["error"] = str(e)
         print(json.dumps(report, indent=2))
