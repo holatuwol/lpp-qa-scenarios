@@ -30,6 +30,13 @@ locate     prints JSON: the source to read, the first of: the current directory 
            portal_revision_kind, portal_hotfix, portal_build_id, portal_label,
            portal_tag) and a Liferay workspace's product. revision_matches says
            whether the found source is at the probed build.
+           A store is itself the source ("how": "store at build") only when its HEAD
+           is exactly the build commit; a checkout at any other commit is never the
+           source. "build" says whether the probe recorded the build (known) and, per
+           store, has_build is true, false, or null when the build is unknown (no
+           probe yet, or the probe failed: probe again before reading any source).
+           "next" says what to do: use the found source, check out a worktree from a
+           store (--repo, ask the user first), make a shallow clone, or probe first.
 checkout   makes <root>/<label> at the build, or reuses it when it is already there:
            with --repo, a worktree of that repository (git worktree add --detach),
            fetching the build from --remote into refs/lpp/portal/<label> when the
@@ -206,11 +213,19 @@ def build_label(args, hints, candidates):
 
 
 def has_build(repo, candidates):
+    """The first candidate the repository holds: (kind, sha), or (None, None). The first
+    candidate is the exact build (the hotfix's git-revision); later ones are fallbacks
+    (its fix-pack-fix tag, then the release tag, which lacks the hotfix's changes)."""
     for kind, ref in candidates:
         sha = resolve(repo, ref)
         if sha:
             return kind, sha
     return None, None
+
+
+def exact_build(repo, candidates):
+    """The sha of the exact build (the first candidate) in the repository, or None."""
+    return (resolve(repo, candidates[0][1]) or None) if candidates else None
 
 
 def own_clones(root):
@@ -266,21 +281,74 @@ def locate(args):
         path = json.load(open(saved, encoding="utf-8")).get("path") or ""
         if os.path.realpath(path).startswith(os.path.realpath(root) + os.sep):
             found.append(("recorded", path))
-    result = {"found": False, "root": os.path.abspath(root), "hints": hints}
+    result = {
+        "found": False,
+        "root": os.path.abspath(root),
+        "hints": hints,
+        "build": {"known": bool(candidates), "candidates": [ref for _, ref in candidates]},
+    }
     for how, path in found:
         if is_source(path):
             result.update(describe(path), found=True, how=how)
             if candidates:
-                _, sha = has_build(path, candidates)
+                sha = exact_build(path, candidates)
                 result["revision_matches"] = bool(sha) and sha == result.get("revision")
+                if not result["revision_matches"]:
+                    kind, fallback = has_build(path, candidates)
+                    if fallback and fallback == result.get("revision"):
+                        result["matches_fallback"] = kind  # e.g. the release tag, without the hotfix
             break
+    stores = []
     if not result["found"] or not result.get("revision_matches", True):
-        result["stores"] = []
         for store in store_candidates(args, root):
-            store["has_build"] = bool(candidates) and has_build(store["path"], candidates)[1] is not None
-            result["stores"].append(store)
+            if candidates:
+                # Exact hash check: only the first candidate (the hotfix's git-revision) is the build.
+                sha = exact_build(store["path"], candidates)
+                store["has_build"] = sha is not None
+                store["head"] = git(store["path"], "rev-parse", "HEAD").stdout.strip()
+                if sha:
+                    store["build_sha"] = sha
+                    store["head_is_build"] = store["head"] == sha
+                else:
+                    kind, fallback = has_build(store["path"], candidates)
+                    if fallback:
+                        store["has_fallback"] = kind  # not the build: checkout fetches the exact one first
+            else:
+                store["has_build"] = None  # unknown: there is no build hash to look for
+            stores.append(store)
+        result["stores"] = stores
+        if not result["found"]:
+            at_build = [st for st in stores if st.get("head_is_build")]
+            if at_build:
+                result.update(describe(at_build[0]["path"]), found=True, how="store at build",
+                              revision_matches=True)
+    result["next"] = next_step(result, candidates, stores)
     print(json.dumps(result, indent=2))
     return 0 if result["found"] else 2
+
+
+def next_step(result, candidates, stores):
+    """One instruction for the agent, so that no checkout at another commit is read."""
+    if not candidates:
+        return ("probe: the build is unknown (no ENV.json revision; the probe failed or did not run). "
+                "Fix the probe and run locate again before reading any Liferay source. Do not read a "
+                "checkout instead: its commit cannot be checked against the portal.")
+    if result["found"] and result.get("revision_matches", True):
+        return f"use {result['path']}: it is at the build"
+    if result["found"] and result.get("how") == "current directory":
+        return (f"use {result['path']} (the code the user works on) but it is not at the build: say so in "
+                "each report, and check every signature against the running portal")
+    with_build = [st for st in stores if st.get("has_build")]
+    if with_build:
+        return (f"checkout --repo {with_build[0]['path']}: it holds the build; ask the user first "
+                "(adds a worktree entry and a refs/lpp/portal ref to its .git)")
+    full = [st for st in stores if not st.get("shallow")]
+    if full:
+        has = f" (it has only the {full[0]['has_fallback']}, without the hotfix's changes)" if full[0].get("has_fallback") else ""
+        return (f"checkout --repo {full[0]['path']}: it lacks the exact build{has}, which checkout fetches "
+                f"({candidates[0][1]}) from the EE remote; ask the user first. Otherwise checkout without "
+                "--repo (a shallow clone; ask first)")
+    return "checkout (a shallow clone into qa/source; ask the user first)"
 
 
 def ignore_root(root):
@@ -389,8 +457,15 @@ def checkout(args):
         return 0
 
     if is_source(dest):
-        kind, sha = has_build(dest, candidates)
-        if sha and sha == git(dest, "rev-parse", "HEAD").stdout.strip():
+        head = git(dest, "rev-parse", "HEAD").stdout.strip()
+        sha = exact_build(dest, candidates)
+        if sha and sha == head:
+            return done("reused", candidates[0][0], describe(dest).get("worktree_of"))
+        kind, fallback = has_build(dest, candidates)
+        if not sha and fallback and fallback == head:
+            print(f"warning: {dest} is at the {kind} ({fallback[:12]}), not the exact build {candidates[0][1]}: "
+                  f"to get the exact build, remove it (source.py remove {label}) and check out again",
+                  file=sys.stderr)
             return done("reused", kind, describe(dest).get("worktree_of"))
         print(f"{dest} is not at {candidates[0][1]}: remove it first (source.py remove {label})", file=sys.stderr)
         return 1
@@ -407,18 +482,24 @@ def checkout(args):
             return 1
         info = describe(args.repo)
         store = info.get("worktree_of") or info["path"]
-        kind, sha = has_build(store, candidates)
+        # The exact build first: a fallback the repository happens to hold locally (often the
+        # release tag) must not win over fetching the exact one.
+        kind, sha = candidates[0][0], exact_build(store, candidates)
         if not sha:
             kind, sha, tried = fetch_build(store, candidates, label, args.remote, 1 if info.get("shallow") else 0)
+        if not sha:
+            kind, sha = has_build(store, candidates)
             if not sha:
                 print(f"{store} lacks the build and could not fetch it from {args.remote}:\n  "
                       + "\n  ".join(tried), file=sys.stderr)
                 return 1
+            print(f"warning: could not fetch the exact build {candidates[0][1]}; using the local {kind} "
+                  f"({sha[:12]}), which may lack the hotfix's changes", file=sys.stderr)
     else:
         for path in own_clones(root):
-            kind, sha = has_build(path, candidates)
+            sha = exact_build(path, candidates)
             if sha:
-                store = path
+                store, kind = path, candidates[0][0]
                 break
     if store:
         git(store, "update-ref", f"refs/lpp/portal/{label}", sha)  # keeps the build from gc
