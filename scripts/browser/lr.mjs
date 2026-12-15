@@ -5,7 +5,10 @@
 //   await lr.run('LPP-12345', async ({ page, step, check, verdict, note }) => { ... });
 //
 // The runner (run.py) and liferay.py's browser() set LIFERAY_URL / LIFERAY_USER /
-// LIFERAY_PASSWORD / LR_ARTIFACTS / LR_PARAMS. Output follows the same protocol as
+// LIFERAY_PASSWORD (the default instance), LIFERAY_INSTANCE_URL / LIFERAY_INSTANCE_USER /
+// LIFERAY_INSTANCE_PASSWORD (the instance the scenario runs in: a *.localhost virtual host,
+// or the default instance again) / LR_ARTIFACTS / LR_PARAMS. URL, USER and PASSWORD below are
+// the instance's: never hard-code a host, port or admin email in a scenario. Output follows the same protocol as
 // the Groovy template: "-- step", "@@CHECK", one "@@RESULT", plus:
 //   @@CONSOLE <type> <text>          browser console errors and uncaught page errors
 //   @@NET <status|FAILED> <method> <url>   failed requests and responses >= 400
@@ -17,8 +20,17 @@
 // to it as JSON lines, for traces.py. run()'s context is traced, and so is every context
 // that signs in through login(); call trace(context) for any other context.
 
+import dns from 'node:dns';
 import fs from 'node:fs';
 import path from 'node:path';
+
+// RFC 6761: *.localhost is the loopback host. Chromium resolves it so; Node (Playwright's
+// APIRequestContext, fetch) asks the system resolver, which often does not.
+const isLoopbackName = (host) => typeof host === 'string' && host.toLowerCase().replace(/\.$/, '').endsWith('.localhost');
+const originalLookup = dns.lookup;
+dns.lookup = (host, ...rest) => originalLookup.call(dns, isLoopbackName(host) ? 'localhost' : host, ...rest);
+const originalPromisesLookup = dns.promises.lookup;
+dns.promises.lookup = (host, ...rest) => originalPromisesLookup.call(dns.promises, isLoopbackName(host) ? 'localhost' : host, ...rest);
 
 let chromium;
 try {
@@ -29,9 +41,10 @@ catch (error) {
 	process.exit(4);
 }
 
-export const URL = (process.env.LIFERAY_URL || 'http://localhost:8080').replace(/\/$/, '');
-export const USER = process.env.LIFERAY_USER || 'test@liferay.com';
-export const PASSWORD = process.env.LIFERAY_PASSWORD || 'test';
+export const URL = (process.env.LIFERAY_INSTANCE_URL || process.env.LIFERAY_URL || 'http://localhost:8080').replace(/\/$/, '');
+export const USER = process.env.LIFERAY_INSTANCE_USER || process.env.LIFERAY_USER || 'test@liferay.com';
+export const PASSWORD = process.env.LIFERAY_INSTANCE_PASSWORD || process.env.LIFERAY_PASSWORD || 'test';
+export const VIRTUAL_HOST = process.env.LIFERAY_VIRTUAL_HOST || '';
 export const ARTIFACTS = process.env.LR_ARTIFACTS || path.resolve('artifacts');
 
 export function params() {

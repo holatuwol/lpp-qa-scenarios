@@ -137,7 +137,6 @@ import com.liferay.portal.kernel.module.util.SystemBundleUtil
 import com.liferay.portal.kernel.security.auth.CompanyThreadLocal
 import com.liferay.portal.kernel.service.UserLocalServiceUtil
 def call = { String name, Closure body -> SystemBundleUtil.callService(name, { s -> s == null ? null : body(s) }) }
-long companyId = CompanyThreadLocal.getCompanyId()
 def result = [publications: null, sandbox: null, working: [:], status: [:]]
 try {
 	result.publications = call("com.liferay.change.tracking.configuration.helper.CTSettingsConfigurationHelper") { h -> h.isEnabled(companyId) }
@@ -170,7 +169,8 @@ def probe():
         portal = getattr(_local, "admin", None)
         if portal is None:
             portal = _local.admin = liferay.Portal()
-        ok, text = portal.groovy(PROBE_GROOVY)
+        # companyId: the scenario's instance (VIRTUAL_HOST), not the script console's.
+        ok, text = portal.groovy(liferay.in_instance(PROBE_GROOVY))
         m = re.search(r"^@@PROBE (.*)$", text, re.M)
         snapshot = json.loads(m.group(1)) if (ok and m) else {"error": text.strip()[-300:]}
     except Exception as e:  # noqa: BLE001

@@ -25,7 +25,8 @@ Everything is optional. Read them from the user's request.
 - `--channels groovy,rest,browser`: restrict the channels (default: all that `probe_portal.py` reports as working).
 - `--source DIR`: a liferay-portal(-ee) repository of the user's to make the source from: a worktree of it at the portal's build goes in `qa/source/` (step 1.4); recorded for later runs.
 - `--tag TAG`: check out this release tag (such as `2025.q1.14`) instead of the probed portal's build (step 1.4).
-- `--url`, `--user`, `--password`: the portal to run against. Defaults: `LIFERAY_URL`, `LIFERAY_USER`, `LIFERAY_PASSWORD`, then `http://localhost:8080`, `test@liferay.com`, `test`.
+- `--url`, `--user`, `--password`: the portal to run against, and its default instance's administrator (whose script console runs the Groovy). Defaults: `LIFERAY_URL`, `LIFERAY_USER`, `LIFERAY_PASSWORD`, then `http://localhost:8080`, `test@liferay.com`, `test`.
+- `--virtual-host NAME`: the portal instance to reproduce in. `localhost` means the main (default) instance; any other name is a separate instance whose virtual host is `NAME`, with `.localhost` appended when missing (`LRHC-164477` becomes `lrhc-164477.localhost`). When not given, ask (step 1.3).
 - `--related N`: the number of related-issue scripts per ticket (default 20, at most 100).
 - `--regression N`: the number of regression scripts per ticket (default 20, at most 100; 0 when the ticket names no fix).
 - `--before-url`, `--after-url`: a portal without the fix and one with it; runs both and compares (step 8). With only `--url`, the skill labels the run by whether that portal has the fix, and offers the other half.
@@ -142,10 +143,20 @@ qa/journeys/
    - **Use everything (hindsight):** reads later commits, comments and linked tickets too. Best coverage of a known fix, but it cannot show that the skill predicts anything.
 
    When no ticket names a fix, do not ask: use `blind` and say that there was no later history to hide. Record the mode in every report.
-3. Probe the portal (skip with `--no-run`):
+3. **Choose the portal instance, then probe the portal** (skip both with `--no-run`). Unless the user passed `--virtual-host`, ask once per run, before the probe, with one question (use the question tool when you have one): reproduce in
+   - **the main portal instance** (`localhost`), as the scripts always did; or
+   - **a separate portal instance** (recommended): a company of its own, so nothing the scripts create or change, such as instance settings, Publications, users, roles and sites, touches the main instance, and a bug that depends on the company (the default company id, its guest site, its settings) shows up too. Its host name always ends in `.localhost`: the user types only the name, and `.localhost` is appended. Suggest the ticket key in lower case (`lrhc-164477.localhost`) when the run covers one ticket; with several, one instance for the run, named by the user.
+
+   When an earlier run recorded an instance (`virtual_host` in `qa/journeys/ENV.json` or in a ticket's `runs/<label>/ENV.json`), offer that one first. For a separate instance, create it, or find it when it exists already:
 
    ```bash
-   mkdir -p qa/journeys && python3 -I SKILL_DIR/scripts/probe_portal.py --url "$URL" [--source <liferay source checkout>] > qa/journeys/ENV.json
+   python3 -I SKILL_DIR/scripts/instance.py --url "$URL" ensure <name>
+   ```
+
+   It prints `@@INSTANCE <host> companyId=<id> url=<url> admin=<email> created|existing`. It creates the instance through the headless API as the main instance's administrator: web id, virtual host and mail domain are all the host name, and the portal adds its default admin `test@<host>` with password `test`. Then it signs in at `http://<host>:<port of --url>` to check. `*.localhost` needs no `/etc/hosts` entry: browsers resolve it to this machine, and the skill's Python and Node helpers do the same. Tell the user the instance's URL and admin. Then pass `--virtual-host <host>` to `probe_portal.py`, every `run.py` call of the run, and `cleanup.py`; for the main instance, pass nothing. The script console only runs in the main instance, for its administrators, so Groovy still runs there and switches to the instance's company itself (see "Writing Scripts"); REST, JSON-WS, fetched pages and the browser go to the instance's URL, as its admin. Never delete an instance unless the user asks (`instance.py delete <name> --yes` deletes everything in it).
+
+   ```bash
+   mkdir -p qa/journeys && python3 -I SKILL_DIR/scripts/probe_portal.py --url "$URL" [--virtual-host <host>] [--source <liferay source checkout>] > qa/journeys/ENV.json
    ```
 
    It reports the portal version, the version and hotfixes exactly as **Control Panel > System Administration** shows them (`system_admin`: `releaseInfo`, `patches`; read from that page with the admin session, so it works even when the script console is disabled), the issues each installed hotfix fixes (`hotfixes`: the `fixed-issues` of the `hotfix.json` in each hotfix archive under `<liferay.home>/patching-tool/patches`, read by a Groovy script through the script console, since the portal's API does not expose them; `python3 -I SKILL_DIR/scripts/hotfix.py KEY ...` checks keys directly), the commit the running code was built from (`revision`: the `git-revision` and build `id` from the shown hotfix's `hotfix.json`, else the release tag; `revision.warning` when a hotfix is installed but its metadata could not be read, so the release tag would lack its changes), and which channels work: `groovy` (script console enabled), `headless`, `jsonws` and `browser`. When `browser` is false, run `python3 -I SKILL_DIR/scripts/setup_browser.py` once; it uses a cached `playwright-core` and needs no network. If it still fails, ask the user before running it with `--install`, which downloads. Plan only with the channels that work, and say in each report which ones were missing.
@@ -301,13 +312,15 @@ List the pairs you did not script under `## Regression Risks Not Scripted`.
 Skip this step with `--no-run`.
 
 1. **Cleanup choice:** unless the user passed `--cleanup`, ask once per run, before the first script, with these options: delete all test data afterwards (`always`); keep the data only for scripts that find a bug or fail, to inspect it (`on-pass`, recommended); keep everything (`keep`). Mention that `MANUAL_CHECK` scripts always keep theirs, and that kept data can be deleted later with `cleanup.py`. Pass the answer as `--cleanup` to every `run.py` call of the run, including both labels in step 8.
-2. **Safety:** the scripts create and delete data. Run them only against a local or disposable portal. When the URL is not `localhost`, `127.0.0.1` or a host the user has named as a test environment, ask the user before running anything.
-3. Run one script at a time:
+2. **Safety:** the scripts create and delete data. Run them only against a local or disposable portal. When the URL is not `localhost`, `127.0.0.1`, a `*.localhost` host or a host the user has named as a test environment, ask the user before running anything.
+3. Run one script at a time, in the instance chosen in step 1.3 (`--virtual-host`, left out for the main instance):
 
    ```bash
-   python3 -I SKILL_DIR/scripts/run.py --url "$URL" qa/journeys/<KEY>/reproduce.py
-   python3 -I SKILL_DIR/scripts/run.py --url "$URL" qa/journeys/<KEY>      # reproduce.*, related-*, regression-*, in order
+   python3 -I SKILL_DIR/scripts/run.py --url "$URL" [--virtual-host <host>] qa/journeys/<KEY>/reproduce.py
+   python3 -I SKILL_DIR/scripts/run.py --url "$URL" [--virtual-host <host>] qa/journeys/<KEY>      # reproduce.*, related-*, regression-*, in order
    ```
+
+   With a virtual host, the runner prints `@@INSTANCE <host> url=<url> admin=<email>` first, and exits with `2` when it cannot sign in there (run `instance.py ensure` again). Labelled runs record the instance (`virtual_host` in `runs/<label>/ENV.json`); use the same instance for both labels of a comparison.
 
    Add `--label before` (the portal lacks the fix) or `--label after` (it has it) whenever the ticket names a fix, so that step 8 can compare the runs (`@@LABEL_MISMATCH` means the label was first recorded on another version or hotfix: stop and use a new label, see "Running Existing Scripts"), and `--repeat N` when requested or when the ticket calls reproduction inconsistent. A labelled run also records the portal version and its installed hotfixes as System Administration shows them (`system_admin` in `runs/<label>/ENV.json`), and fingerprints of the running bytes of every class and JSP that `FIX.json` lists. Every run, labelled or not, writes a trace (`<script>[.N].trace.jsonl`, see `scripts/traces.py`): each request the script made through any channel, with its status and who made it, snapshots of the Publications state (on or off, which publication each user works in, each publication's status) after every Groovy call, every Publications POST and around browser parts, and the checks. `missed.py` compares scripts by these traces.
 
@@ -365,6 +378,7 @@ source_sha: <sha from extract_tickets.py>
 generated: <YYYY-MM-DD>
 source: <repository and commit or product version>
 portal: <URL and releaseInfo from system_admin in ENV.json, or "not run">
+instance: <the virtual host and company id the scripts ran in, or "main instance">
 hotfix: <system_admin patches, comma-separated, or "none"; per label when step 8 ran, e.g. "before: none; after: hotfix-661">
 channels: <channels used, and any that were unavailable>
 mode: <scored | blind | hindsight>
@@ -525,7 +539,7 @@ Tell the user, per `LATER`: the decision and the labels it rests on, the relatio
 
 This is what a plain run does for every ticket that already has scripts (see "What a Run Does by Default"), on the same portal as before or on another one: a new quarterly release, an update, another hotfix, or the same portal after a change. The scripts stay as they are; only the portal may differ.
 
-1. **Copy the README** and **probe the portal** (step 1), once for the whole run. Its `label` names the version and hotfixes as System Administration shows them (`2025.q1.14-hotfix-661`). Compare with the ticket's latest earlier label (by the date of its `ENV.json`); ask the user only when it is ambiguous, listing the labels under `runs/` with the version and hotfixes in their `ENV.json`. When the only earlier labels are on the same version and hotfixes, there is nothing to compare: report the verdicts, and any that differ from the last run of that label as possible flakiness.
+1. **Copy the README**, **choose the instance** and **probe the portal** (step 1), once for the whole run. Offer the instance the ticket's earlier runs recorded (`virtual_host` in `runs/<label>/ENV.json`; none means the main instance). Its `label` names the version and hotfixes as System Administration shows them (`2025.q1.14-hotfix-661`). Compare with the ticket's latest earlier label (by the date of its `ENV.json`); ask the user only when it is ambiguous, listing the labels under `runs/` with the version and hotfixes in their `ENV.json`. When the only earlier labels are on the same version and hotfixes, there is nothing to compare: report the verdicts, and any that differ from the last run of that label as possible flakiness.
 2. **Do not regenerate or edit scripts.** A script that fails with a script error on the new version (an API that changed) is a finding about the version: report it as `ERROR` with the message, then offer to adapt a copy of it. An adapted script is a new script (`--more`), so the old results stay comparable.
 3. **Run** every script of the ticket (step 7) with `--label <label from the probe>`, the run's `--cleanup` (asked once for the whole run), and `--repeat` when earlier runs were `FLAKY`. Running again under an existing label replaces that label's results for the same version; `@@LABEL_MISMATCH` means the label belongs to another version: use a new label.
 4. **Compare** with the chosen earlier label:
@@ -555,11 +569,12 @@ python3 -I SKILL_DIR/scripts/cleanup.py --yes qa/journeys/<KEY>      # delete it
 python3 -I SKILL_DIR/scripts/cleanup.py --key <KEY>               # also catches runs that crashed before recording
 ```
 
-It finds data by the run id in names, titles, friendly URLs, screen names and email addresses: Publications, web content, documents, folders, pages, user groups, roles, users and sites. It does not restore settings: name the `settings left changed` from `KEPT.tsv` and ask the user whether to restore them.
+It finds data by the run id in names, titles, friendly URLs, screen names and email addresses: Publications, web content, documents, folders, pages, user groups, roles, users and sites. It looks in the instance each run recorded in `KEPT.tsv` (the host of its `url`); for `--run-id` and `--key`, pass `--virtual-host <host>` for data in a separate instance. It does not restore settings: name the `settings left changed` from `KEPT.tsv` and ask the user whether to restore them.
 
 ## Writing Scripts
 
 - Groovy: write Groovy 2.4 (no lambdas, method references or try-with-resources), and use `out.println`, never `println`.
+- Scenarios run in whichever instance the user chose (step 1.3), so never hard-code a host, port, admin email or company id, and never assume the main instance's names (such as `liferay.com`). Python: paths relative to `portal.url` through `Portal.rest/jsonws/fetch`, and `s.portal.user` for the admin; browser: `lr.URL`, `lr.USER`, `lr.PASSWORD`. Groovy (every reproduction, related and regression script, and every `*.part.groovy`): switch to the instance's company first, as `assets/template.groovy` does: the company from the `VIRTUAL_HOST` binding (`CompanyLocalServiceUtil.getCompanyByVirtualHost`; `""` is the console's company), the user from `INSTANCE_USER`, both set on `CompanyThreadLocal`, `PrincipalThreadLocal` and `PermissionThreadLocal`, and restored in `finally`. Then take the company and user only from `companyId` and `user`, never from `actionRequest` (`PortalUtil.getCompanyId`, `PortalUtil.getUserId`) or a lookup that defaults to the default company. See "Portal Instance" in `references/groovy-patterns.md`.
 - Groovy that diagnoses or fixes an issue (anything under `diagnostics/`, or any script meant for a customer's portal rather than the test run) runs its whole body inside `CompanyLocalServiceUtil.forEachCompanyId({ Long companyId -> ... } as UnsafeConsumer)`, and takes the company from that loop, never from `actionRequest` or `CompanyThreadLocal`. It also has an `ONLY_COMPANYID` setting (0 = every company) that the loop checks first, so the person running it can limit it to one virtual instance. Then it covers every virtual instance on a self-hosted portal, and still runs correctly on Liferay SaaS, where the company is locked to the request's and the loop runs once. See "Diagnostic and Fix Scripts" in `references/groovy-patterns.md`.
 - Python: standard library only, plus `import liferay` (`scripts/liferay.py`: `Scenario`, `Portal.rest/jsonws/groovy/fetch`). Run under `python3 -I`, so nothing else is importable.
 - Node: ES modules; load the helper with `await import(process.env.LR_BROWSER_LIB)`; no other packages.

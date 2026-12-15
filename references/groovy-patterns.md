@@ -5,6 +5,7 @@ Read this before you write the first script of a run. Every pattern here was che
 ## How the Console Runs a Script
 
 - Path: Control Panel > Server Administration > Script. It runs as the signed-in administrator, in that request's company. `PrincipalThreadLocal`, `PermissionThreadLocal` and `CompanyThreadLocal` are already set.
+- Only the default instance's administrators (omniadmins) get the console, so it always runs in the default company. A scenario that runs in another portal instance switches to it itself (see "Portal Instance").
 - Bound variables: `out` (a `PrintWriter`: the only output the console shows), `actionRequest`, `actionResponse`, `portletConfig`, `portletContext`, `preferences`, `userInfo`.
 - `println` writes to the portal log, not to the console. Always use `out.println`.
 - Newer versions disable the console by default: Control Panel > System Settings > Script Management > "Allow script content to be executed or included". The runner exits with code 3 when it is off.
@@ -37,6 +38,17 @@ def article = withService("com.liferay.journal.service.JournalArticleLocalServic
 
 - Use the typed form `SystemBundleUtil.callService(JournalArticleLocalService.class, {...})` when the import works.
 - To reach an internal component (a `*.internal.*` class registered under an exported interface), look it up by interface plus an OSGi filter with `bundleContext.getServiceReferences(interfaceName, "(component.name=...)")`.
+
+## Portal Instance
+
+The user chooses where a ticket is reproduced: the main instance, or a separate instance whose virtual host ends in `.localhost` (SKILL.md step 1.3). `run.py` and `Portal.groovy` bind `VIRTUAL_HOST` (`""` for the main instance) and `INSTANCE_USER` (that instance's admin email) in every script and part. Every reproduction, related and regression script, and every `*.part.groovy`, starts with the switch from `assets/template.groovy`, right after the imports:
+
+- Find the company: `CompanyLocalServiceUtil.getCompanyByVirtualHost(VIRTUAL_HOST)`, or the console's when it is empty. Find the user: `UserLocalServiceUtil.getUserByEmailAddress(companyId, INSTANCE_USER)`, or the instance's first administrator.
+- When the company is not the console's, set `CompanyThreadLocal.setCompanyIdWithSafeCloseable(companyId)`, `PrincipalThreadLocal.setName(user.getUserId())` and `PermissionThreadLocal.setPermissionChecker(PermissionCheckerFactoryUtil.create(user))`, and register a closure that restores all three. The body goes in `try`, and `finally` runs the restores last, after the cleanups, which must run in the instance too. Never leave the console's thread in another company.
+- From then on, use `companyId` and `user`: never `PortalUtil.getCompanyId(actionRequest)` or `PortalUtil.getUserId(actionRequest)`, which stay the console's, and never a call that falls back to the default company (`PortalInstancePool.getDefaultCompanyId()`, `CompanyLocalServiceUtil.getCompanies().first()`). Pass `companyId` to every company-scoped call and set it on every `ServiceContext`.
+- Ids that a `.py` scenario passes in `ARGS` (a site id from REST, a plid) already belong to the instance, since REST runs there.
+- Scripts that touch only portal-wide state (OSGi components, system configuration, the portal log) need no switch, but say in their header that the change affects every instance.
+- Pasted into the console by hand, the script runs in the console's company unless `VIRTUAL_HOST` is set at the top.
 
 ## Groovy as a Part of a .py Scenario
 

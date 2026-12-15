@@ -175,10 +175,14 @@ python3 -I $S/source.py locate                         # the Liferay source in u
 python3 -I $S/source.py checkout [--repo <repository>]  # qa/source/<label>: the probed portal's exact build (hotfix included)
 python3 -I $S/source.py remove <label>                 # delete a build's folder under qa/source/
 python3 -I $S/summarize.py --existing qa/journeys/KEY  # a ticket's scripts, batches, next numbers
+python3 -I $S/instance.py ensure KEY                  # a portal instance at KEY.localhost (created when missing); list, delete NAME --yes
 python3 -I $S/run.py --label LABEL qa/journeys/KEY     # run a ticket's scripts against the portal
+python3 -I $S/run.py --virtual-host KEY qa/journeys/KEY  # ... in the KEY.localhost instance instead of the main one
 python3 -I $S/compare.py --before A --after B [--versions] --out qa/journeys/KEY/COMPARE-B.md qa/journeys/KEY
 python3 -I $S/serve.py --root qa/journeys              # browse this folder (Caddy, 127.0.0.1); --stop, --status
 python3 -I $S/cleanup.py qa/journeys/KEY               # list kept test data; add --yes to delete it
 ```
 
 The portal defaults to `http://localhost:8080` with `test@liferay.com` / `test`. Set `LIFERAY_URL`, `LIFERAY_USER` and `LIFERAY_PASSWORD` to change that.
+
+Scripts run in the main portal instance, or in a separate one the skill asks about and creates: its host name always ends in `.localhost` (`http://lrhc-164477.localhost:8080`, admin `test@lrhc-164477.localhost` / `test`), which browsers resolve to this machine without an `/etc/hosts` entry. Groovy still runs in the main instance's script console (only its administrators have one) and switches to the other instance's company itself; REST, pages and the browser go to the instance's URL. Set `LIFERAY_VIRTUAL_HOST` to pick an instance without `--virtual-host`.

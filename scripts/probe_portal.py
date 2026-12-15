@@ -2,7 +2,7 @@
 """Report what the target portal offers, so the skill can choose channels.
 
 Usage:
-    probe_portal.py [--url URL] [--user EMAIL] [--password PW] [--source DIR]
+    probe_portal.py [--url URL] [--user EMAIL] [--password PW] [--virtual-host HOST] [--source DIR]
 
 Prints one JSON object: portal version and build, the version and hotfixes shown on
 Control Panel > System Administration, Groovy and Java versions, which
@@ -54,11 +54,15 @@ def main():
     parser.add_argument("--url", default=url)
     parser.add_argument("--user", default=user)
     parser.add_argument("--password", default=password)
+    parser.add_argument("--virtual-host", default=None,
+                        help="portal instance to probe (<name>.localhost; default LIFERAY_VIRTUAL_HOST)")
     parser.add_argument("--source", help="Liferay source checkout to compare against")
     args = parser.parse_args()
 
-    portal = liferay.Portal(args.url, args.user, args.password, 120)
+    portal = liferay.Portal(args.url, args.user, args.password, 120, virtual_host=args.virtual_host)
     report = {"url": portal.url, "local": liferay.is_local(portal.url), "channels": {}}
+    if portal.virtual_host:
+        report.update(virtual_host=portal.virtual_host, console_url=portal.console_url, instance_user=portal.user)
 
     try:
         portal.login()

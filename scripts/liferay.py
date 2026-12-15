@@ -10,6 +10,16 @@ Channels:
 
 Every request is traced while LR_TRACE names a file (run.py sets it): see traces.py.
 
+Virtual instance: with a virtual host (LIFERAY_VIRTUAL_HOST, run.py --virtual-host; always
+<name>.localhost), rest, jsonws, fetch and the browser go to http://<virtual host>:<port of
+LIFERAY_URL> as that instance's admin (LIFERAY_INSTANCE_USER, else test@<virtual host>;
+LIFERAY_INSTANCE_PASSWORD, else "test"). The script console only runs for the default
+instance's administrators, so groovy still goes to LIFERAY_URL, and every script gets the
+bindings VIRTUAL_HOST ("" without one) and INSTANCE_USER, to switch to that company itself
+(see the Groovy template). Portal.url/user/password are the instance's; console_url,
+console_user and console_password are the default instance's. Host names ending in
+.localhost resolve to the loopback address (Python and Node do not do that by themselves).
+
 Scenario helpers (same output protocol as the Groovy template):
     with Scenario("LPP-12345") as s:
         s.step("1.1 Enable Publications")
@@ -25,6 +35,7 @@ import http.cookiejar
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -35,6 +46,19 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import traces  # noqa: E402
+
+# RFC 6761: *.localhost is the loopback host. Browsers resolve it so; glibc and Node often do not.
+_getaddrinfo = socket.getaddrinfo
+
+
+def _loopback_getaddrinfo(host, *args, **kwargs):
+    name = host.decode("ascii", "replace") if isinstance(host, bytes) else host
+    if isinstance(name, str) and name.lower().rstrip(".").endswith(".localhost"):
+        host = "localhost"
+    return _getaddrinfo(host, *args, **kwargs)
+
+
+socket.getaddrinfo = _loopback_getaddrinfo
 
 traces.install()
 
@@ -63,35 +87,93 @@ def env_settings():
     )
 
 
+VIRTUAL_HOST_SUFFIX = ".localhost"
+
+
+def normalize_virtual_host(name):
+    """'' for the default instance; otherwise a lower-case host name that ends in .localhost.
+
+    Accepts "lrhc-1", "lrhc-1.localhost", "http://lrhc-1.localhost:8080/". "localhost" itself
+    means the default instance.
+    """
+    name = (name or "").strip().lower()
+    if "://" in name:
+        name = urllib.parse.urlsplit(name).hostname or ""
+    name = name.split("/")[0].split(":")[0].strip(".")
+    if name in ("", "localhost", "127.0.0.1"):
+        return ""
+    if not name.endswith(VIRTUAL_HOST_SUFFIX):
+        name += VIRTUAL_HOST_SUFFIX
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*", name):
+        raise ValueError(f"not a valid host name: {name}")
+    return name
+
+
+def instance_url(url, virtual_host):
+    """url with its host replaced by virtual_host (scheme and port kept)."""
+    if not virtual_host:
+        return url.rstrip("/")
+    parts = urllib.parse.urlsplit(url)
+    netloc = virtual_host + (f":{parts.port}" if parts.port else "")
+    return urllib.parse.urlunsplit((parts.scheme, netloc, "", "", "")).rstrip("/")
+
+
+def instance_settings(virtual_host=None, user=None, password=None):
+    """(virtual host, instance admin email, password) from the arguments, then the environment."""
+    vh = normalize_virtual_host(os.environ.get("LIFERAY_VIRTUAL_HOST", "") if virtual_host is None else virtual_host)
+    if not vh:
+        return "", None, None
+    return (
+        vh,
+        user or os.environ.get("LIFERAY_INSTANCE_USER") or f"test@{vh}",
+        password or os.environ.get("LIFERAY_INSTANCE_PASSWORD") or "test",
+    )
+
+
 def is_local(url):
     host = urllib.parse.urlparse(url).hostname or ""
     return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
 
 
+def _cookie_opener():
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+
 class Portal:
-    def __init__(self, url=None, user=None, password=None, timeout=600):
+    def __init__(self, url=None, user=None, password=None, timeout=600, virtual_host=None,
+                 instance_user=None, instance_password=None):
         d_url, d_user, d_password = env_settings()
-        self.url = (url or d_url).rstrip("/")
-        self.user = user or d_user
-        self.password = password or d_password
+        # The default instance: script console, portal log, System Administration.
+        self.console_url = (url or d_url).rstrip("/")
+        self.console_user = user or d_user
+        self.console_password = password or d_password
+        self.console_opener = _cookie_opener()
+        # The instance the scenario runs in: REST, JSON-WS, pages, browser.
+        self.virtual_host, i_user, i_password = instance_settings(virtual_host, instance_user, instance_password)
+        if self.virtual_host:
+            self.url = instance_url(self.console_url, self.virtual_host)
+            self.user, self.password = i_user, i_password
+            self.opener = _cookie_opener()
+        else:
+            self.url, self.user, self.password = self.console_url, self.console_user, self.console_password
+            self.opener = self.console_opener
         self.timeout = timeout
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
-        )
         self.signed_in = False
+        self.instance_signed_in = False
 
     # ---- session (cookie) requests -------------------------------------------------
 
-    def _request(self, path, data=None):
+    def _request(self, path, data=None, base=None, opener=None):
+        base = base or self.console_url
         body = urllib.parse.urlencode(data).encode("utf-8") if data else None
-        request = urllib.request.Request(self.url + path, data=body)
+        request = urllib.request.Request(base + path, data=body)
         try:
-            with self.opener.open(request, timeout=self.timeout) as response:
+            with (opener or self.console_opener).open(request, timeout=self.timeout) as response:
                 return response.geturl(), response.read().decode("utf-8", "replace")
         except (urllib.error.URLError, OSError) as e:
             if isinstance(e, urllib.error.HTTPError):
                 return e.geturl(), e.read().decode("utf-8", "replace")
-            raise PortalUnavailable(f"{self.url}: {e}") from e
+            raise PortalUnavailable(f"{base}: {e}") from e
 
     @staticmethod
     def _auth_token(page):
@@ -101,13 +183,11 @@ class Portal:
         )
         return match.group(1) if match else None
 
-    def login(self):
-        if self.signed_in:
-            return self
-        _, page = self._request("/c/portal/login")
+    def _sign_in(self, base, opener, user, password):
+        _, page = self._request("/c/portal/login", base=base, opener=opener)
         token = self._auth_token(page)
         if not token:
-            raise PortalUnavailable("No Liferay.authToken on the sign-in page.")
+            raise PortalUnavailable(f"{base}: no Liferay.authToken on the sign-in page.")
         ns = f"_{LOGIN_PORTLET}_"
         query = urllib.parse.urlencode(
             {
@@ -122,27 +202,66 @@ class Portal:
         )
         self._request(
             f"/web/guest/home?{query}",
-            {f"{ns}login": self.user, f"{ns}password": self.password},
+            {f"{ns}login": user, f"{ns}password": password},
+            base=base, opener=opener,
         )
+
+    def login(self):
+        """Sign in to the default instance and check that the script console loads."""
+        if self.signed_in:
+            return self
+        self._sign_in(self.console_url, self.console_opener, self.console_user, self.console_password)
         _, page = self._request(self._console_path())
         if f"_{SERVER_ADMIN_PORTLET}_script" not in page and "allowScriptContentToBeExecutedOrIncluded" not in page:
             raise PortalUnavailable(
-                f"Signed in as {self.user}, but the script console did not load. "
-                "Check the credentials and that the user is an administrator."
+                f"Signed in as {self.console_user}, but the script console did not load. "
+                "Check the credentials and that the user is an administrator of the default instance."
             )
         self.signed_in = True
         return self
 
+    def login_instance(self):
+        """Sign in to the virtual instance's own session, for fetch (the default instance's without one)."""
+        if not self.virtual_host:
+            return self.login()
+        if self.instance_signed_in:
+            return self
+        self._sign_in(self.url, self.opener, self.user, self.password)
+        # The home page's themeDisplay says who is signed in (headless over a session wants a CSRF token).
+        _, page = self._request("/", base=self.url, opener=self.opener)
+        signed_in = re.search(r"isSignedIn\s*:\s*(?:\(\)\s*=>|function\s*\(\)\s*\{\s*return)\s*(true|false)", page)
+        email = re.search(r"getUserEmailAddress\s*:\s*(?:\(\)\s*=>|function\s*\(\)\s*\{\s*return)\s*['\"]([^'\"]*)", page)
+        email = re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), email.group(1)) if email else ""
+        if not signed_in or signed_in.group(1) != "true" or email.lower() != self.user.lower():
+            raise PortalUnavailable(
+                f"{self.url}: could not sign in as {self.user} (signed in: {email or 'nobody'}). Does the instance "
+                f"exist? Run instance.py ensure {self.virtual_host}"
+            )
+        self.instance_signed_in = True
+        return self
+
+    def instance_bindings(self):
+        """Bindings that tell a Groovy script which company to switch to ("" = the console's)."""
+        return {"VIRTUAL_HOST": self.virtual_host, "INSTANCE_USER": self.user if self.virtual_host else ""}
+
     def fetch(self, path):
-        """GET a portal path with the admin session. Returns (status, bytes)."""
+        """GET a portal path with the admin session of the instance. Returns (status, bytes)."""
+        self.login_instance()
+        return self._fetch(self.url, self.opener, path)
+
+    def console_fetch(self, path):
+        """GET a path of the default instance with its admin session (System Administration)."""
         self.login()
+        return self._fetch(self.console_url, self.console_opener, path)
+
+    def _fetch(self, base, opener, path):
         try:
-            with self.opener.open(self.url + path, timeout=self.timeout) as response:
+            with opener.open(base + path, timeout=self.timeout) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as e:
             return e.code, e.read()
         except (urllib.error.URLError, OSError) as e:
-            raise PortalUnavailable(f"{self.url}: {e}") from e
+            raise PortalUnavailable(f"{base}: {e}") from e
 
     # ---- Groovy script console ------------------------------------------------------
 
@@ -167,8 +286,10 @@ class Portal:
         args (a JSON-serializable dict) is made available to the script as ARGS.
         bindings ({name: JSON value}) become binding variables, which a script can test
         with binding.hasVariable("NAME"); the runner passes CLEANUP_MODE this way.
+        VIRTUAL_HOST and INSTANCE_USER are always bound (instance_bindings()).
         """
         self.login()
+        bindings = dict(self.instance_bindings(), **(bindings or {}))
 
         def literal(value):
             payload = json.dumps(value).replace("\\", "\\\\").replace("'''", "\\'\\'\\'")
@@ -299,7 +420,7 @@ class Portal:
         query = dict(self._render_query(), **{f"{ns}tabs1": "resources"})
         path = "/group/control_panel/manage?" + urllib.parse.urlencode(query)
         try:
-            status, body = self.fetch(path)
+            status, body = self.console_fetch(path)
         except PortalUnavailable as e:
             return {"error": str(e), "path": path}
         return dict(parse_server_admin(body.decode("utf-8", "replace"), status), path=path)
@@ -391,6 +512,53 @@ def parse_console(page):
             return False, text
         return False, "The console reported an error without details; check the portal log."
     return True, ""
+
+
+# Switches the script console's thread to the company of VIRTUAL_HOST (bound by Portal.groovy) and its
+# admin INSTANCE_USER, and back in finally. Generated scenario scripts carry the same code (assets/template.groovy);
+# in_instance() wraps the skill's own scripts with it. Defines companyId and instanceUser for the body.
+INSTANCE_PRELUDE = r"""
+String instanceVirtualHost = binding.hasVariable("VIRTUAL_HOST") ? VIRTUAL_HOST : ""
+long consoleCompanyId = com.liferay.portal.kernel.security.auth.CompanyThreadLocal.getCompanyId()
+def instanceCompany = instanceVirtualHost ?
+	com.liferay.portal.kernel.service.CompanyLocalServiceUtil.getCompanyByVirtualHost(instanceVirtualHost) :
+	com.liferay.portal.kernel.service.CompanyLocalServiceUtil.getCompany(consoleCompanyId)
+long companyId = instanceCompany.getCompanyId()
+def instanceUser = com.liferay.portal.kernel.service.UserLocalServiceUtil.getUser(
+	com.liferay.portal.kernel.security.auth.PrincipalThreadLocal.getUserId())
+List<Closure> instanceRestores = []
+if (companyId != consoleCompanyId) {
+	String instanceUserEmail = binding.hasVariable("INSTANCE_USER") ? INSTANCE_USER : ""
+	instanceUser = instanceUserEmail ?
+		com.liferay.portal.kernel.service.UserLocalServiceUtil.getUserByEmailAddress(companyId, instanceUserEmail) :
+		com.liferay.portal.kernel.service.UserLocalServiceUtil.getUser(
+			com.liferay.portal.kernel.service.UserLocalServiceUtil.getRoleUserIds(
+				com.liferay.portal.kernel.service.RoleLocalServiceUtil.getRole(companyId, "Administrator").getRoleId())[0])
+	String consoleName = com.liferay.portal.kernel.security.auth.PrincipalThreadLocal.getName()
+	def consolePermissionChecker = com.liferay.portal.kernel.security.permission.PermissionThreadLocal.getPermissionChecker()
+	def companySafeCloseable = com.liferay.portal.kernel.security.auth.CompanyThreadLocal.setCompanyIdWithSafeCloseable(companyId)
+	com.liferay.portal.kernel.security.auth.PrincipalThreadLocal.setName(instanceUser.getUserId())
+	com.liferay.portal.kernel.security.permission.PermissionThreadLocal.setPermissionChecker(
+		com.liferay.portal.kernel.security.permission.PermissionCheckerFactoryUtil.create(instanceUser))
+	instanceRestores << {
+		com.liferay.portal.kernel.security.permission.PermissionThreadLocal.setPermissionChecker(consolePermissionChecker)
+		com.liferay.portal.kernel.security.auth.PrincipalThreadLocal.setName(consoleName)
+		companySafeCloseable.close()
+	}
+}
+"""
+
+
+def in_instance(script):
+    """Wrap a Groovy script (imports first, then a body without class or method declarations) so its body
+    runs in the company of VIRTUAL_HOST as INSTANCE_USER, with companyId and instanceUser defined."""
+    lines = script.strip("\n").split("\n")
+    imports = [i for i, l in enumerate(lines) if re.match(r"\s*import\s", l)]
+    at = imports[-1] + 1 if imports else 0
+    return "\n".join(
+        lines[:at] + [INSTANCE_PRELUDE, "try {"] + lines[at:]
+        + ["}", "finally {", "\tinstanceRestores.reverse().each { it() }", "}"]
+    ) + "\n"
 
 
 INFO_GROOVY = r"""
@@ -522,15 +690,19 @@ def checks_of(text):
 
 
 def browser_env(portal=None, artifacts=None):
-    url, user, password = env_settings()
-    if portal:
-        url, user, password = portal.url, portal.user, portal.password
+    """Environment of a .py or .mjs child: LIFERAY_* is the default instance (script console),
+    LIFERAY_INSTANCE_* the instance the scenario runs in (the same one without a virtual host)."""
+    portal = portal or Portal()
     env = dict(os.environ)
     env.update(
         {
-            "LIFERAY_URL": url,
-            "LIFERAY_USER": user,
-            "LIFERAY_PASSWORD": password,
+            "LIFERAY_URL": portal.console_url,
+            "LIFERAY_USER": portal.console_user,
+            "LIFERAY_PASSWORD": portal.console_password,
+            "LIFERAY_VIRTUAL_HOST": portal.virtual_host,
+            "LIFERAY_INSTANCE_URL": portal.url,
+            "LIFERAY_INSTANCE_USER": portal.user,
+            "LIFERAY_INSTANCE_PASSWORD": portal.password,
             "LR_BROWSER_LIB": "file://" + os.path.join(SCRIPTS_DIR, "browser", "lr.mjs"),
         }
     )
@@ -590,7 +762,8 @@ class Scenario:
 
     def __enter__(self):
         self.portal.login()
-        print(f"run={self.run_id} url={self.portal.url} user={self.portal.user}", flush=True)
+        print(f"run={self.run_id} url={self.portal.url} user={self.portal.user}"
+              + (f" virtualHost={self.portal.virtual_host}" if self.portal.virtual_host else ""), flush=True)
         return self
 
     def step(self, name):

@@ -16,14 +16,21 @@
  * Actual (bug):     {{the broken behavior; for regression scripts, what breaking would look like}}
  * Decided by:       {{the exact check that tells the two apart}}
  *
- * Run:    Control Panel > Server Administration > Script (Groovy), or run.py {{this file}}
+ * Run:    Control Panel > Server Administration > Script (Groovy) of the default instance, or run.py {{this file}}
+ *         (run.py --virtual-host <name>.localhost runs it in that portal instance; pasted into the
+ *         console, set VIRTUAL_HOST below by hand)
  * Output: ends with one "@@RESULT <VERDICT> <reason>" line.
  */
 
 import com.liferay.portal.kernel.model.GroupConstants
+import com.liferay.portal.kernel.model.role.RoleConstants
 import com.liferay.portal.kernel.security.auth.CompanyThreadLocal
 import com.liferay.portal.kernel.security.auth.PrincipalThreadLocal
+import com.liferay.portal.kernel.security.permission.PermissionCheckerFactoryUtil
+import com.liferay.portal.kernel.security.permission.PermissionThreadLocal
+import com.liferay.portal.kernel.service.CompanyLocalServiceUtil
 import com.liferay.portal.kernel.service.GroupLocalServiceUtil
+import com.liferay.portal.kernel.service.RoleLocalServiceUtil
 import com.liferay.portal.kernel.service.ServiceContext
 import com.liferay.portal.kernel.service.UserLocalServiceUtil
 
@@ -65,21 +72,59 @@ def verdict = { String value, String reason ->
 	}
 }
 
-long companyId = CompanyThreadLocal.getCompanyId()
-def user = UserLocalServiceUtil.getUser(PrincipalThreadLocal.getUserId())
-def group = GroupLocalServiceUtil.getGroup(companyId, GroupConstants.GUEST)
+// The portal instance to run in. The script console only runs in the default instance, so the script switches
+// this thread to the instance's company and admin itself, and back in finally. run.py binds VIRTUAL_HOST
+// ("" = the default instance) and INSTANCE_USER (that instance's admin email). Pasted into the console, set
+// VIRTUAL_HOST here, for example "lrhc-12345.localhost". From here on, take the company and user only from
+// companyId and user: never from actionRequest (PortalUtil.getCompanyId/getUserId), which stay the console's.
 
+String virtualHost = binding.hasVariable("VIRTUAL_HOST") ? VIRTUAL_HOST : ""
+String instanceUserEmail = binding.hasVariable("INSTANCE_USER") ? INSTANCE_USER : ""
+
+long consoleCompanyId = CompanyThreadLocal.getCompanyId()
+
+def company = virtualHost ? CompanyLocalServiceUtil.getCompanyByVirtualHost(virtualHost) :
+	CompanyLocalServiceUtil.getCompany(consoleCompanyId)
+
+long companyId = company.getCompanyId()
+def user = UserLocalServiceUtil.getUser(PrincipalThreadLocal.getUserId())
+List<Closure> restores = []
+
+if (companyId != consoleCompanyId) {
+	user = instanceUserEmail ? UserLocalServiceUtil.getUserByEmailAddress(companyId, instanceUserEmail) :
+		UserLocalServiceUtil.getUser(
+			UserLocalServiceUtil.getRoleUserIds(
+				RoleLocalServiceUtil.getRole(companyId, RoleConstants.ADMINISTRATOR).getRoleId())[0])
+
+	String consoleName = PrincipalThreadLocal.getName()
+	def consolePermissionChecker = PermissionThreadLocal.getPermissionChecker()
+	def companySafeCloseable = CompanyThreadLocal.setCompanyIdWithSafeCloseable(companyId)
+
+	PrincipalThreadLocal.setName(user.getUserId())
+	PermissionThreadLocal.setPermissionChecker(PermissionCheckerFactoryUtil.create(user))
+
+	restores << {
+		PermissionThreadLocal.setPermissionChecker(consolePermissionChecker)
+		PrincipalThreadLocal.setName(consoleName)
+		companySafeCloseable.close()
+	}
+}
+
+def group = null
 ServiceContext serviceContext = new ServiceContext()
 
-serviceContext.setAddGroupPermissions(true)
-serviceContext.setAddGuestPermissions(true)
-serviceContext.setCompanyId(companyId)
-serviceContext.setScopeGroupId(group.getGroupId())
-serviceContext.setUserId(user.getUserId())
-
-out.println("run=" + RUN_ID + " company=" + companyId + " user=" + user.getEmailAddress() + " group=" + group.getGroupId())
-
 try {
+	group = GroupLocalServiceUtil.getGroup(companyId, GroupConstants.GUEST)
+
+	serviceContext.setAddGroupPermissions(true)
+	serviceContext.setAddGuestPermissions(true)
+	serviceContext.setCompanyId(companyId)
+	serviceContext.setScopeGroupId(group.getGroupId())
+	serviceContext.setUserId(user.getUserId())
+
+	out.println("run=" + RUN_ID + " company=" + companyId + " virtualHost=" + company.getVirtualHostname() +
+		" user=" + user.getEmailAddress() + " group=" + group.getGroupId())
+
 	step("1.1 {{UI step}}")
 
 	// def thing = SomeLocalServiceUtil.addThing(..., RUN_ID + "-name", ..., serviceContext)
@@ -122,4 +167,8 @@ finally {
 	else {
 		out.println("@@KEPT " + RUN_ID + " cleanup=" + cleanupMode + " result=" + result)
 	}
+
+	// Last: the cleanups above still run in the instance.
+
+	restores.reverse().each { restore -> restore() }
 }

@@ -2,8 +2,15 @@
 """Run scenario scripts against a Liferay portal, one at a time.
 
 Usage:
-    run.py [--url URL] [--user EMAIL] [--password PW] [--timeout S] [--no-log]
+    run.py [--url URL] [--user EMAIL] [--password PW] [--virtual-host HOST] [--timeout S] [--no-log]
            SCRIPT_OR_DIR [...]
+
+--url, --user, --password: the default instance, whose script console runs the Groovy.
+--virtual-host HOST (default LIFERAY_VIRTUAL_HOST): run the scenarios in that portal instance
+(HOST always ends in .localhost; create it with instance.py ensure). REST, JSON-WS, @@FETCH and
+the browser then use http://HOST:<port of --url> as its admin (LIFERAY_INSTANCE_USER, else
+test@HOST; LIFERAY_INSTANCE_PASSWORD, else test), and every Groovy script gets the bindings
+VIRTUAL_HOST and INSTANCE_USER, to switch to that company (assets/template.groovy).
 
 Script types, by extension:
     .groovy  posted to the Server Administration script console
@@ -206,7 +213,7 @@ def record_env(portal, script_dir, label_dir):
                   f"{old['releaseInfo']} {old.get('patches') or []}, this portal is "
                   f"{now['releaseInfo']} {now.get('patches') or []}: use a new label")
         return
-    env = {"url": portal.url}
+    env = {"url": portal.url, "virtual_host": portal.virtual_host, "console_url": portal.console_url}
     try:
         env["portal"] = portal.info()
     except Exception as e:  # noqa: BLE001
@@ -231,6 +238,8 @@ def main():
     parser.add_argument("--url", default=url)
     parser.add_argument("--user", default=user)
     parser.add_argument("--password", default=password)
+    parser.add_argument("--virtual-host", default=os.environ.get("LIFERAY_VIRTUAL_HOST", ""),
+                        help="portal instance to run in (<name>.localhost); empty: the default instance")
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--no-log", action="store_true")
     parser.add_argument("--label", help="record results under <script dir>/runs/<label>/ for compare.py")
@@ -241,14 +250,23 @@ def main():
     parser.add_argument("scripts", nargs="+")
     args = parser.parse_args()
     os.environ["LR_CLEANUP"] = args.cleanup
-    os.environ.update({"LIFERAY_URL": args.url, "LIFERAY_USER": args.user, "LIFERAY_PASSWORD": args.password})
+    try:
+        args.virtual_host = liferay.normalize_virtual_host(args.virtual_host)
+    except ValueError as e:
+        parser.error(str(e))
+    os.environ.update({"LIFERAY_URL": args.url, "LIFERAY_USER": args.user, "LIFERAY_PASSWORD": args.password,
+                       "LIFERAY_VIRTUAL_HOST": args.virtual_host})
 
-    portal = liferay.Portal(args.url, args.user, args.password, args.timeout)
+    portal = liferay.Portal(args.url, args.user, args.password, args.timeout, virtual_host=args.virtual_host)
     try:
         portal.login()
+        portal.login_instance()
     except liferay.PortalUnavailable as e:
         print(f"PORTAL_UNAVAILABLE: {e}", file=sys.stderr)
         return 2
+    if portal.virtual_host:
+        print(f"@@INSTANCE {portal.virtual_host} url={portal.url} admin={portal.user} "
+              f"console={portal.console_url}", flush=True)
 
     status = 0
     for path in expand(args.scripts):
@@ -272,7 +290,8 @@ def main():
             if os.path.exists(trace_file):
                 os.remove(trace_file)
             os.environ[traces.ENV] = trace_file
-            traces.write({"k": "start", "admin": args.user, "script": name, "label": args.label})
+            traces.write({"k": "start", "admin": portal.user, "script": name, "label": args.label,
+                          "virtual_host": portal.virtual_host})
             traces.probe()
             try:
                 code, text, entries = run_once(portal, path, args)
@@ -317,7 +336,7 @@ def main():
                 "trace": os.path.basename(trace_file),
             })
         if label_dir:
-            record = {"script": name, "label": args.label, "url": portal.url,
+            record = {"script": name, "label": args.label, "url": portal.url, "virtual_host": portal.virtual_host,
                       "sha": script_sha(path), "files": script_files(path), "runs": runs}
             with open(os.path.join(label_dir, name + ".json"), "w", encoding="utf-8") as f:
                 json.dump(record, f, indent=2)

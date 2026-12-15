@@ -2,7 +2,7 @@
 """Find, and with --yes delete, test data that scenario scripts kept.
 
 Usage:
-    cleanup.py [--url URL] [--user EMAIL] [--password PW] [--yes]
+    cleanup.py [--url URL] [--user EMAIL] [--password PW] [--virtual-host HOST] [--yes]
                [--run-id ID ...] [--key KEY ...] [DIR ...]
 
 What to look for:
@@ -17,6 +17,10 @@ ids from KEPT.tsv. Matching is by the run id appearing in names, titles, friendl
 URLs, screen names or email addresses, which is how the templates name everything.
 Data a script created under another name is not found: say so in the report.
 
+Data is swept in the instance it was created in: for KEPT.tsv rows, the virtual host
+of the url run.py recorded (a *.localhost host, or the default instance); for --run-id
+and --key, --virtual-host (default LIFERAY_VIRTUAL_HOST, else the default instance).
+
 Exit codes: 0 done, 1 something could not be deleted, 2 the portal is unreachable.
 Standard library only.
 """
@@ -26,6 +30,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -47,7 +52,7 @@ import com.liferay.portal.kernel.service.UserGroupLocalServiceUtil
 import com.liferay.portal.kernel.service.UserLocalServiceUtil
 import com.liferay.portal.kernel.util.LocaleUtil
 
-long companyId = CompanyThreadLocal.getCompanyId()
+// companyId and the signed-in user are the instance's (liferay.in_instance)
 long me = PrincipalThreadLocal.getUserId()
 boolean dryRun = ARGS.dryRun
 List<String> ids = ARGS.ids.collect { it.toLowerCase() }
@@ -128,13 +133,26 @@ out.println("@@SWEEP " + (dryRun ? "dry-run" : "done") + " failed=" + failed.siz
 """
 
 
-def kept_ids(folder):
+def recorded_host(url, default_host):
+    """The virtual host of a KEPT.tsv url: "" for the default instance, default_host when none was recorded."""
+    if not url:
+        return default_host
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host if host.endswith(liferay.VIRTUAL_HOST_SUFFIX) else ""
+
+
+def kept_rows(folder):
+    """[(run id, url)] of a KEPT.tsv; url is "" in files written before the url column."""
     path = os.path.join(folder, "KEPT.tsv")
     if not os.path.isfile(path):
         return []
+    rows = []
     with open(path, encoding="utf-8") as f:
-        rows = [line.rstrip("\n").split("\t") for line in f][1:]
-    return [r[0] for r in rows if r and r[0]]
+        for line in f.readlines()[1:]:
+            cols = line.rstrip("\n").split("\t")
+            if cols and cols[0]:
+                rows.append((cols[0], cols[3] if len(cols) > 3 else ""))
+    return rows
 
 
 def forget(folder, ids):
@@ -157,36 +175,51 @@ def main():
     parser.add_argument("--url", default=url)
     parser.add_argument("--user", default=user)
     parser.add_argument("--password", default=password)
+    parser.add_argument("--virtual-host", default=None,
+                        help="instance of the --run-id/--key data (default: LIFERAY_VIRTUAL_HOST); "
+                             "KEPT.tsv rows use the host recorded in their url")
     parser.add_argument("--yes", action="store_true", help="delete; without it, only list")
     parser.add_argument("--run-id", action="append", default=[])
     parser.add_argument("--key", action="append", default=[])
     parser.add_argument("dirs", nargs="*")
     args = parser.parse_args()
 
-    ids = list(args.run_id) + [f"qa-{k.upper()}-" for k in args.key]
-    by_dir = {d: kept_ids(d) for d in args.dirs}
-    for found in by_dir.values():
-        ids += found
-    ids = sorted(set(i for i in ids if i.startswith("qa-") and len(i) > 6))
-    if not ids:
+    default_host = liferay.instance_settings(args.virtual_host)[0]
+    # The data lives in the instance it was created in: sweep each virtual host separately.
+    by_host = {}
+    for i in list(args.run_id) + [f"qa-{k.upper()}-" for k in args.key]:
+        by_host.setdefault(default_host, set()).add(i)
+    by_dir = {d: kept_rows(d) for d in args.dirs}
+    for rows in by_dir.values():
+        for i, url in rows:
+            by_host.setdefault(recorded_host(url, default_host), set()).add(i)
+    by_host = {h: sorted(i for i in ids if i.startswith("qa-") and len(i) > 6) for h, ids in by_host.items()}
+    by_host = {h: ids for h, ids in by_host.items() if ids}
+    if not by_host:
         print("NOTHING: no run ids given or recorded in KEPT.tsv")
         return 0
 
-    portal = liferay.Portal(args.url, args.user, args.password)
-    try:
-        ok, text = portal.groovy(SWEEP_GROOVY, {"ids": ids, "dryRun": not args.yes})
-    except (liferay.PortalUnavailable, liferay.ConsoleDisabled) as e:
-        print(f"PORTAL_UNAVAILABLE: {e}", file=sys.stderr)
-        return 2
-    print("run ids: " + ", ".join(ids))
-    print(text.rstrip())
-    if not ok:
-        return 1
-    failed = re.search(r"@@SWEEP \S+ failed=(\d+)", text)
-    if args.yes and failed and failed.group(1) == "0":
-        for d, found in by_dir.items():
-            forget(d, set(found) | set(args.run_id))
-    return 1 if failed and failed.group(1) != "0" else 0
+    status, swept = 0, set()
+    for host, ids in sorted(by_host.items()):
+        portal = liferay.Portal(args.url, args.user, args.password, virtual_host=host)
+        try:
+            ok, text = portal.groovy(liferay.in_instance(SWEEP_GROOVY), {"ids": ids, "dryRun": not args.yes})
+        except (liferay.PortalUnavailable, liferay.ConsoleDisabled) as e:
+            print(f"PORTAL_UNAVAILABLE: {e}", file=sys.stderr)
+            return 2
+        print("instance: " + (host or "default") + "; run ids: " + ", ".join(ids))
+        print(text.rstrip())
+        if not ok:
+            status = 1
+            continue
+        failed = re.search(r"@@SWEEP \S+ failed=(\d+)", text)
+        if failed and failed.group(1) != "0":
+            status = 1
+        elif args.yes and failed:
+            swept |= set(ids)
+    for d in by_dir:
+        forget(d, swept)
+    return status
 
 
 if __name__ == "__main__":
