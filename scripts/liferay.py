@@ -784,9 +784,10 @@ CLEANUP_MODES = ("always", "on-pass", "keep")
 
 
 def cleanup_mode():
-    """LR_CLEANUP from the runner: always (default), on-pass, or keep."""
-    mode = os.environ.get("LR_CLEANUP", "always")
-    return mode if mode in CLEANUP_MODES else "always"
+    """LR_CLEANUP from the runner: keep (default: test data stays for inspection; cleanup.py
+    removes it later), on-pass, or always."""
+    mode = os.environ.get("LR_CLEANUP", "keep")
+    return mode if mode in CLEANUP_MODES else "keep"
 
 
 def should_clean(mode, result):

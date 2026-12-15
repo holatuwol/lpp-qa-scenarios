@@ -193,8 +193,11 @@ The scripts import their runtime from `lib/` (`liferay.py`, `traces.py`, `browse
 
 ```bash
 python3 -I qa/journeys/KEY/reproduce.py
-LIFERAY_VIRTUAL_HOST=lrhc-164477 LR_CLEANUP=keep python3 -I qa/journeys/KEY/related-01-....py
+LIFERAY_VIRTUAL_HOST=lrhc-164477 python3 -I qa/journeys/KEY/related-01-....py
+LR_CLEANUP=always python3 -I qa/journeys/KEY/reproduce.py   # delete the test data afterwards
 ```
+
+Scripts keep the data they create by default, with or without the skill, so you can look at it afterwards; `cleanup.py` removes it later (see "Commands").
 
 If a script prints a line starting with `@@STOP` (exit code 5), the portal wants a person to act before anyone can sign in: change the admin's password, accept the terms of use, set a reminder question or verify an email address. Stop and deal with it yourself (sign in in a browser and complete the screen); whoever runs the script, person or agent, must never change the password or work around the screen. The skill's own runner stops the same way.
 

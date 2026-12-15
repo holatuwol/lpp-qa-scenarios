@@ -30,7 +30,7 @@ Everything is optional. Read them from the user's request.
 - `--related N`: the number of related-issue scripts per ticket (default 20, at most 100).
 - `--regression N`: the number of regression scripts per ticket (default 20, at most 100; 0 when the ticket names no fix).
 - `--before-url`, `--after-url`: a portal without the fix and one with it; runs both and compares (step 8). With only `--url`, the skill labels the run by whether that portal has the fix, and offers the other half.
-- `--cleanup always|on-pass|keep`: what scripts do with the data they create. `always` deletes it; `on-pass` keeps it when a script finds a bug or errors, so you can inspect it; `keep` never deletes. When not given, ask (step 7). `MANUAL_CHECK` scripts always keep their data.
+- `--cleanup always|on-pass|keep`: what scripts do with the data they create. `always` deletes it; `on-pass` keeps it when a script finds a bug or errors, so you can inspect it; `keep` never deletes. Default `keep`, with or without the skill (`LR_CLEANUP` overrides it); do not ask. `MANUAL_CHECK` scripts always keep their data.
 - `--repeat N`: run every script N times per portal (default 1; 3 when the ticket calls reproduction inconsistent).
 - `--mode blind|scored|hindsight`: how much the skill may know about what happened after the fix (see "Prediction Modes"). When not given, ask (step 1).
 - `--cutoff ISO`: the blind cutoff, instead of the moment the fix landed (step 2).
@@ -317,7 +317,7 @@ List the pairs you did not script under `## Regression Risks Not Scripted`.
 
 Skip this step with `--no-run`.
 
-1. **Cleanup choice:** unless the user passed `--cleanup`, ask once per run, before the first script, with these options: delete all test data afterwards (`always`); keep the data only for scripts that find a bug or fail, to inspect it (`on-pass`, recommended); keep everything (`keep`). Mention that `MANUAL_CHECK` scripts always keep theirs, and that kept data can be deleted later with `cleanup.py`. Pass the answer as `--cleanup` to every `run.py` call of the run, including both labels in step 8.
+1. **Cleanup:** scripts keep the data they create (`keep`, the default of `run.py`, of scripts run without the skill, and of Groovy pasted into the console), so the user can inspect it. Do not ask. Use another mode only when the user asks for one (`--cleanup always` or `on-pass`), and then pass it to every `run.py` call of the run, including both labels in step 8. Kept data is listed in `KEPT.tsv`; settings a script changed stay changed (`@@CHANGED`). At the end of the run, name what was kept and offer `cleanup.py` (see "Removing Kept Data").
 2. **Safety:** the scripts create and delete data. Run them only against a local or disposable portal. When the URL is not `localhost`, `127.0.0.1`, a `*.localhost` host or a host the user has named as a test environment, ask the user before running anything.
 3. Run one script at a time, in the instance chosen in step 1.3 (`--virtual-host`, left out for the main instance):
 
@@ -547,7 +547,7 @@ This is what a plain run does for every ticket that already has scripts (see "Wh
 
 1. **Copy the README**, **choose the instance** and **probe the portal** (step 1), once for the whole run. Offer the instance the ticket's earlier runs recorded (`virtual_host` in `runs/<label>/ENV.json`; none means the main instance). Its `label` names the version and hotfixes as System Administration shows them (`2025.q1.14-hotfix-661`). Compare with the ticket's latest earlier label (by the date of its `ENV.json`); ask the user only when it is ambiguous, listing the labels under `runs/` with the version and hotfixes in their `ENV.json`. When the only earlier labels are on the same version and hotfixes, there is nothing to compare: report the verdicts, and any that differ from the last run of that label as possible flakiness.
 2. **Do not regenerate or edit scripts.** A script that fails with a script error on the new version (an API that changed) is a finding about the version: report it as `ERROR` with the message, then offer to adapt a copy of it. An adapted script is a new script (`--more`), so the old results stay comparable.
-3. **Run** every script of the ticket (step 7) with `--label <label from the probe>`, the run's `--cleanup` (asked once for the whole run), and `--repeat` when earlier runs were `FLAKY`. Running again under an existing label replaces that label's results for the same version; `@@LABEL_MISMATCH` means the label belongs to another version: use a new label.
+3. **Run** every script of the ticket (step 7) with `--label <label from the probe>`, the run's `--cleanup` (`keep` unless the user chose another), and `--repeat` when earlier runs were `FLAKY`. Running again under an existing label replaces that label's results for the same version; `@@LABEL_MISMATCH` means the label belongs to another version: use a new label.
 4. **Compare** with the chosen earlier label:
 
    ```bash

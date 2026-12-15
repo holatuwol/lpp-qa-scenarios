@@ -101,7 +101,7 @@ with environment variables (defaults in brackets):
     LIFERAY_USER [test@liferay.com], LIFERAY_PASSWORD [test]
     LIFERAY_VIRTUAL_HOST [none]            run in that portal instance (<name>.localhost)
     LIFERAY_INSTANCE_USER [test@<host>], LIFERAY_INSTANCE_PASSWORD [test]
-    LR_CLEANUP [always]                    always | on-pass | keep: what happens to the test data
+    LR_CLEANUP [keep]                      keep | on-pass | always: what happens to the test data
 
 If a script prints a line starting with @@STOP (exit code 5), the portal wants a person to
 act before anyone can sign in: change the admin's password, accept the terms of use, set
@@ -356,7 +356,7 @@ def main():
     parser.add_argument("--repeat", type=int, default=1, help="run each script N times (flaky detection)")
     parser.add_argument("--cleanup", choices=liferay.CLEANUP_MODES, default=liferay.cleanup_mode(),
                         help="always: delete test data; on-pass: keep it unless the result is "
-                             "NOT_REPRODUCED; keep: never delete (default: LR_CLEANUP, else always)")
+                             "NOT_REPRODUCED; keep: never delete (default: LR_CLEANUP, else keep)")
     parser.add_argument("--copy-runtime", metavar="DIR",
                         help="only copy the scripts' runtime to DIR/lib (DIR: qa/journeys), then exit")
     parser.add_argument("scripts", nargs="*")

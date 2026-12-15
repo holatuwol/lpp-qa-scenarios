@@ -68,7 +68,7 @@ The runner records the ERROR and WARN entries logged while each script runs (`@@
 Start from `assets/template.groovy`. It provides:
 
 - `RUN_ID`, a unique suffix for every name the script creates. Reruns do not collide, and leftovers are easy to find.
-- `cleanupMode` (from the runner's `--cleanup`: `always`, `on-pass` or `keep`; `always` when pasted into the console) and a `cleanups` list of closures that run in reverse order in `finally`, when the mode says so. Register a cleanup right after each create, including the one that restores a setting. When data is kept, the template prints `@@KEPT <run id>` and the runner records it in `KEPT.tsv`.
+- `cleanupMode` (from the runner's `--cleanup`: `keep`, the default, `on-pass` or `always`; `keep` when pasted into the console) and a `cleanups` list of closures that run in reverse order in `finally`, when the mode says so. Register a cleanup right after each create, including the one that restores a setting. When data is kept, the template prints `@@KEPT <run id>` and the runner records it in `KEPT.tsv`.
 - Restoring a portal-wide setting (enabling Publications, a system or instance configuration) is a cleanup too, so kept data keeps the setting changed, as it must for the data to be inspectable. Right after changing one, print `@@CHANGED <setting> was=<old value>`; the runner adds it to `KEPT.tsv` so the user knows what to restore.
 - `step`, `check`, `verdict` helpers. Every script must end by printing exactly one `@@RESULT` line.
 - A `ServiceContext` for the current user and site.

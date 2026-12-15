@@ -34,10 +34,11 @@ import com.liferay.portal.kernel.service.RoleLocalServiceUtil
 import com.liferay.portal.kernel.service.ServiceContext
 import com.liferay.portal.kernel.service.UserLocalServiceUtil
 
-// always: delete what the script created; on-pass: keep it when the result is not
-// NOT_REPRODUCED; keep: never delete. run.py sets CLEANUP_MODE; pasted into the console,
-// the script cleans up. MANUAL_CHECK always keeps its data, since a person still has to look.
-String cleanupMode = binding.hasVariable("CLEANUP_MODE") ? CLEANUP_MODE : "always"
+// keep (the default): never delete what the script created, so it can be inspected, and
+// removed later with cleanup.py; on-pass: delete it only when the result is NOT_REPRODUCED;
+// always: delete it. run.py sets CLEANUP_MODE; pasted into the console, the script keeps its
+// data. MANUAL_CHECK always keeps its data, since a person still has to look.
+String cleanupMode = binding.hasVariable("CLEANUP_MODE") ? CLEANUP_MODE : "keep"
 String RUN_ID = "qa-{{KEY}}-" + System.currentTimeMillis()
 
 List<Closure> cleanups = []

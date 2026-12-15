@@ -320,8 +320,8 @@ export async function run(key, body, { signIn = true, locale = 'en-US', headless
 		verdict('ERROR', `${error && error.name}: ${error && error.message}`.split('\n')[0]);
 	}
 	finally {
-		// LR_CLEANUP from run.py: always (default), on-pass, or keep. MANUAL_CHECK always keeps.
-		const mode = ['always', 'on-pass', 'keep'].includes(process.env.LR_CLEANUP) ? process.env.LR_CLEANUP : 'always';
+		// LR_CLEANUP from run.py: keep (default), on-pass, or always. MANUAL_CHECK always keeps.
+		const mode = ['always', 'on-pass', 'keep'].includes(process.env.LR_CLEANUP) ? process.env.LR_CLEANUP : 'keep';
 		const clean = result !== 'MANUAL_CHECK' && (mode === 'always' || (mode === 'on-pass' && result === 'NOT_REPRODUCED'));
 		if (clean) {
 			for (const cleanup of cleanups.reverse()) {
