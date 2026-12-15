@@ -20,9 +20,11 @@
 // to it as JSON lines, for traces.py. run()'s context is traced, and so is every context
 // that signs in through login(); call trace(context) for any other context.
 
+import { spawnSync } from 'node:child_process';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // RFC 6761: *.localhost is the loopback host. Chromium resolves it so; Node (Playwright's
 // APIRequestContext, fetch) asks the system resolver, which often does not.
@@ -32,13 +34,64 @@ dns.lookup = (host, ...rest) => originalLookup.call(dns, isLoopbackName(host) ? 
 const originalPromisesLookup = dns.promises.lookup;
 dns.promises.lookup = (host, ...rest) => originalPromisesLookup.call(dns.promises, isLoopbackName(host) ? 'localhost' : host, ...rest);
 
+// In the runtime copy (qa/journeys/lib: a package.json pinning playwright-core next to
+// setup_browser.py), install playwright-core and Chromium on first use, so a clone of the
+// repository needs nothing installed by hand. node_modules is not committed.
+const LIB_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+function setUpRuntimeCopy() {
+	const setup = path.join(LIB_DIR, 'setup_browser.py');
+	const packageJson = path.join(LIB_DIR, 'package.json');
+	if (!fs.existsSync(setup) || !fs.existsSync(packageJson)) {
+		return;
+	}
+	let pin = '';
+	let marker = '';
+	try {
+		pin = JSON.parse(fs.readFileSync(packageJson, 'utf8')).dependencies['playwright-core'];
+		marker = fs.readFileSync(path.join(LIB_DIR, 'node_modules', '.lr-browser-ready'), 'utf8').trim();
+	}
+	catch {
+		// not set up yet
+	}
+	if (pin && marker === pin) {
+		return;
+	}
+	const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+	const result = spawnSync(python, ['-I', setup], { encoding: 'utf8' });
+	const output = ((result.stdout || '') + (result.stderr || '')).trim();
+	for (const line of output.split('\n').filter(Boolean)) {
+		console.log(line.startsWith('@@') ? line : `@@SETUP ${line}`);
+	}
+	if (result.error || result.status !== 0) {
+		console.log('@@RESULT ERROR the browser could not be set up: ' + (result.error
+			? `could not run ${python} (${result.error.message}); install Python 3, or set PYTHON`
+			: 'see the @@SETUP lines above; python3 -I qa/journeys/lib/setup_browser.py shows it again'));
+		process.exit(4);
+	}
+}
+
+setUpRuntimeCopy();
+
+// The host platform setup_browser.py had to download Chromium for (a newer OS than this
+// playwright-core knows): Playwright looks for the browser under that platform's name.
+try {
+	const platform = fs.readFileSync(path.join(LIB_DIR, 'node_modules', '.lr-host-platform'), 'utf8').trim();
+	if (platform && !process.env.PLAYWRIGHT_HOST_PLATFORM_OVERRIDE) {
+		process.env.PLAYWRIGHT_HOST_PLATFORM_OVERRIDE = platform;
+	}
+}
+catch {
+	// none needed
+}
+
 let chromium;
 try {
 	({ chromium } = await import('playwright-core'));
 }
 catch (error) {
-	console.log('@@RESULT ERROR playwright-core is not installed; run the skill\'s scripts/setup_browser.py '
-		+ '(or, without the skill, see qa/journeys/lib/README.md)');
+	console.log('@@RESULT ERROR playwright-core is not installed: run the skill\'s scripts/setup_browser.py, or, '
+		+ 'without the skill, python3 -I qa/journeys/lib/setup_browser.py (see qa/journeys/lib/README.md)');
 	process.exit(4);
 }
 

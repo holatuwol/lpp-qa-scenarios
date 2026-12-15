@@ -45,10 +45,11 @@ After the run, the SCENARIOS.md of each ticket that ran and the root one are
 rewritten with the latest results (summarize.py; "@@SUMMARIZED <file>").
 
 Before the scripts run, the runtime they import (liferay.py, traces.py, browser/lr.mjs), the
-tools to create an instance, remove kept data and browse the folder (instance.py,
-cleanup.py, serve.py with caddy/), and
-node_modules/playwright-core when setup_browser.py has installed it in the skill) is copied
-to <journeys>/lib/ ("@@RUNTIME <dir>"), <journeys> being the nearest folder
+tools to create an instance, remove kept data, browse the folder and set up the browser
+(instance.py, cleanup.py, serve.py with caddy/, setup_browser.py), a package.json pinning
+playwright-core to the skill's version with a .gitignore for node_modules/, and
+node_modules/playwright-core itself when setup_browser.py has installed it in the skill, are
+copied to <journeys>/lib/ ("@@RUNTIME <dir>"), <journeys> being the nearest folder
 named journeys above each script, so the scripts also run without the skill:
 python3 -I qa/journeys/<KEY>/<script>.py. --copy-runtime DIR only copies it to DIR/lib.
 
@@ -86,7 +87,10 @@ TOUCHED = []  # ticket folders whose scripts ran: their summaries are refreshed 
 RUNNABLE = (".groovy", ".py", ".mjs")
 
 
-RUNTIME = ("liferay.py", "traces.py", "instance.py", "cleanup.py", "serve.py", os.path.join("browser", "lr.mjs"))
+RUNTIME = (
+    "liferay.py", "traces.py", "instance.py", "cleanup.py", "serve.py", "setup_browser.py",
+    os.path.join("browser", "lr.mjs"),
+)
 
 RUNTIME_README = """# Runtime of the scenario scripts
 
@@ -135,12 +139,24 @@ a local caddy binary, or else the caddy:2 Docker image, and prints "@@SERVE <url
 it only when someone asks to browse the reports: it starts a server (often a Docker
 container) on their machine. Stop it with --stop.
 
-Browser parts (.mjs) use node_modules/playwright-core here (copied with the rest) and the
-Chromium build it expects, which Playwright keeps per machine in ~/.cache/ms-playwright
-(%LOCALAPPDATA%\\ms-playwright on Windows). On a machine that has never had it, download it
-once (about 150 MB):
+Browser parts (.mjs) need playwright-core and the Chromium build it expects. Nothing has
+to be installed by hand: the first time a browser part runs, browser/lr.mjs runs
+setup_browser.py, which installs playwright-core at the version package.json pins into
+node_modules/ here (npm, from the npm registry) and downloads that Chromium build (several
+hundred MB on disk, from Playwright's servers, into ~/.cache/ms-playwright, or %LOCALAPPDATA%\\ms-playwright
+on Windows; once per machine). It prints "@@SETUP ..." lines while it does. It needs Node.js
+with npm, and Python 3. node_modules/ is not committed (.gitignore here). To set up ahead
+of time, or to see what is wrong:
 
-    node qa/journeys/lib/node_modules/playwright-core/cli.js install chromium
+    python3 -I qa/journeys/lib/setup_browser.py          # BROWSER_READY, or what to do
+    python3 -I qa/journeys/lib/setup_browser.py --check  # report only
+
+LR_NO_AUTO_INSTALL=1 stops the automatic install (the part then fails with exit code 4).
+When this playwright-core is older than the OS (an Ubuntu release it does not list), the
+download is retried as the newest Ubuntu it supports (PLAYWRIGHT_HOST_PLATFORM_OVERRIDE,
+recorded in node_modules/.lr-host-platform for later runs).
+On Linux, Chromium can also need system libraries; setup_browser.py then names the
+command (install-deps, needs root): ask the user before running it.
 """
 
 
@@ -186,14 +202,35 @@ def package_version(folder):
         return None
 
 
+def write_if_changed(path, text):
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    except OSError:
+        pass
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def copy_playwright(lib):
-    """Copy the skill's playwright-core (no dependencies) to <lib>/node_modules when its version
-    differs from the copy there, so lr.mjs finds it without the skill. Chromium is not copied."""
+    """Pin the skill's playwright-core in <lib>/package.json (committed; setup_browser.py
+    installs it on first browser use in a clone), ignore <lib>/node_modules, and copy the
+    skill's playwright-core there when its version differs, so this machine needs no
+    download. Chromium is not copied: Playwright keeps it per machine."""
+    write_if_changed(os.path.join(lib, ".gitignore"), "node_modules/\n")
     source = os.path.join(liferay.SKILL_DIR, "node_modules", "playwright-core")
     version = package_version(source)
     if not version:
-        print("@@RUNTIME_NOTE playwright-core is not installed in the skill (setup_browser.py): not copied")
+        print("@@RUNTIME_NOTE playwright-core is not installed in the skill (setup_browser.py): "
+              "package.json and node_modules left as they are")
         return
+    write_if_changed(os.path.join(lib, "package.json"), json.dumps({
+        "private": True,
+        "description": "Runtime of the qa/journeys scenario scripts. Browser parts install these "
+                       "on first use (setup_browser.py); node_modules is not committed.",
+        "dependencies": {"playwright-core": version},
+    }, indent=2) + "\n")
     target = os.path.join(lib, "node_modules", "playwright-core")
     if package_version(target) == version:
         return

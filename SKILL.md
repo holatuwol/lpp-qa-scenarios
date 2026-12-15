@@ -86,10 +86,11 @@ qa/journeys/
   ENV.json                      probe_portal.py output for the last run, including system_admin (generated)
   SOURCE.json                   the Liferay source to read: its qa/source folder, build, and the repository it is a worktree of (source.py checkout)
   README.md                     how to resume, rerun and extend this work (copied from assets/README.md)
-  lib/                          the runtime the scripts import (liferay.py, traces.py, browser/lr.mjs,
-                                node_modules/playwright-core), and instance.py, cleanup.py and serve.py (with caddy/), copied
-                                by run.py before every run, so scripts run, instances and kept data are managed, and
-                                the folder is browsed, without the skill
+  lib/                          the runtime the scripts import (liferay.py, traces.py, browser/lr.mjs), and instance.py,
+                                cleanup.py, serve.py (with caddy/) and setup_browser.py, copied by run.py before every
+                                run, so scripts run, instances and kept data are managed, and the folder is browsed,
+                                without the skill. package.json pins playwright-core and .gitignore keeps node_modules/
+                                out of git: commit both. A clone sets itself up on the first browser part (see step 2)
   SUMMARY.md                    one row per script, across all tickets
   SCENARIOS.md                  every scenario under test, across all tickets, with the run each result is from (generated)
   <KEY>/
@@ -228,7 +229,7 @@ python3 -I SKILL_DIR/scripts/run.py --copy-runtime qa/journeys
 python3 -I SKILL_DIR/scripts/source.py exclude
 ```
 
-`--copy-runtime` copies the runtime the scripts import (`liferay.py`, `traces.py`, `browser/lr.mjs`, and `node_modules/playwright-core` once `setup_browser.py` has installed it; that one only when its version changed), plus `instance.py`, `cleanup.py`, and `serve.py` with its Caddy config, to `qa/journeys/lib/`, with a README on running scripts without the skill. `run.py` also does it before every run, so the copy always matches the skill that last ran the scripts; never edit it.
+`--copy-runtime` copies the runtime the scripts import (`liferay.py`, `traces.py`, `browser/lr.mjs`), plus `instance.py`, `cleanup.py`, `serve.py` with its Caddy config, and `setup_browser.py`, to `qa/journeys/lib/`. It also writes `lib/package.json`, pinning `playwright-core` to the skill's version, and `lib/.gitignore` (`node_modules/`), and copies the skill's `node_modules/playwright-core` into `lib/` when its version changed, so this machine downloads nothing. `node_modules/` is never committed. In a clone, the first browser part (`lr.mjs`) runs `lib/setup_browser.py`, which installs the pinned `playwright-core` with npm and downloads its Chromium build, printing `@@SETUP` lines; Python, Groovy and REST scripts need only Python 3. So when the user, or another agent, runs scripts in a clone, nothing needs installing by hand: run the script, and if a part ends `@@RESULT ERROR the browser could not be set up`, report the `@@SETUP` lines. The setup never runs `install-deps` (root): when Chromium lacks system libraries, ask the user. When the skill itself has no `playwright-core` yet, `setup_browser.py` takes the one a repository's `qa/journeys/lib/node_modules` already installed. with a README on running scripts without the skill. `run.py` also does it before every run, so the copy always matches the skill that last ran the scripts; never edit it.
 
 Do this on every run, including `--more` and reruns. Never edit the copy: change `SKILL_DIR/assets/README.md` when the workflow changes. `exclude` adds `qa/**` to `source.formatter.excludes` in the project's `source-formatter.properties`, when it has one and nothing there covers `qa/` yet, and drops entries it now covers (such as `qa/source/**`). Liferay's source formatter (`./gradlew formatSource`) must not touch anything in `qa/`: reformatting a frozen script changes its hash and unfreezes the prediction (step 8a), reformatting a Jira export changes its `source_sha`, and `qa/source/` is Liferay's own code. On `@@EDITED`, tell the user once that their `source-formatter.properties` changed and why; it is their file to commit or revert.
 

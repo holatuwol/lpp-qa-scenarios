@@ -189,7 +189,7 @@ Scripts run in the main portal instance, or in a separate one the skill asks abo
 
 ## Running a Script Without the Skill
 
-The scripts import their runtime from `lib/` (`liferay.py`, `traces.py`, `browser/lr.mjs`, `node_modules/playwright-core`), which the skill copies here before every run. So anyone can run one with Python 3 alone, from the repository root:
+The scripts import their runtime from `lib/` (`liferay.py`, `traces.py`, `browser/lr.mjs`), which the skill copies here before every run. So anyone can run one with Python 3 alone, from the repository root:
 
 ```bash
 python3 -I qa/journeys/KEY/reproduce.py
@@ -203,4 +203,4 @@ If a script prints a line starting with `@@STOP` (exit code 5), the portal wants
 
 > **Hypersonic:** a portal on its embedded Hypersonic database (no database service enabled) often asks the admin to change their password again after a fresh start. Consider an actual database instead: MySQL, PostgreSQL, MariaDB, SQL Server or DB2. In Liferay Environment Composer, enable one in `gradle.properties`, such as `lr.docker.environment.service.enabled[mysql]=true`.
 
-`lib/` also has `instance.py`, `cleanup.py` and `serve.py`, to create a `.localhost` instance, remove kept test data, and browse this folder with Markdown rendered, without the skill (`python3 -I qa/journeys/lib/instance.py ensure KEY`, `python3 -I qa/journeys/lib/cleanup.py --key KEY`, `python3 -I qa/journeys/lib/serve.py`; it starts a server, often a Docker container, so start it only on request, and stop it with `--stop`). `lib/README.md` lists the environment variables and these commands. Such a run prints the checks and the verdict, but records nothing (no trace, portal log, labelled results or `KEPT.tsv`). Browser parts also need the Chromium build Playwright expects, which it keeps per machine; on a machine that never had it, `lib/README.md` gives the one-time download command.
+`lib/` also has `instance.py`, `cleanup.py`, `serve.py` and `setup_browser.py`, to create a `.localhost` instance, remove kept test data, and browse this folder with Markdown rendered, without the skill (`python3 -I qa/journeys/lib/instance.py ensure KEY`, `python3 -I qa/journeys/lib/cleanup.py --key KEY`, `python3 -I qa/journeys/lib/serve.py`; it starts a server, often a Docker container, so start it only on request, and stop it with `--stop`). `lib/README.md` lists the environment variables and these commands. Such a run prints the checks and the verdict, but records nothing (no trace, portal log, labelled results or `KEPT.tsv`). Browser parts (`.mjs`) also need Node.js with npm, and nothing installed by hand: the first one to run installs `playwright-core` at the version `lib/package.json` pins into `lib/node_modules/` (not committed) and downloads its Chromium build once per machine, printing `@@SETUP` lines (`python3 -I qa/journeys/lib/setup_browser.py` does it ahead of time; `LR_NO_AUTO_INSTALL=1` turns it off).

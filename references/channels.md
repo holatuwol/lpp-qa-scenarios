@@ -37,7 +37,7 @@ Every scenario talks to the portal through one or more channels. Read this befor
 
 ## Browser Patterns (`scripts/browser/lr.mjs`)
 
-Set up once per machine: `python3 -I SKILL_DIR/scripts/setup_browser.py` (copies a cached `playwright-core`; `--install` downloads it, which needs the network: ask the user first). `probe_portal.py` reports whether the browser channel works.
+Set up once per machine: `python3 -I SKILL_DIR/scripts/setup_browser.py` (copies a cached `playwright-core`; `--install` downloads it, which needs the network: ask the user first). `probe_portal.py` reports whether the browser channel works. A repository's runtime copy (`qa/journeys/lib`) sets itself up instead: its `lr.mjs` runs `lib/setup_browser.py` on first use, which installs the `playwright-core` version `lib/package.json` pins, and Chromium, with no prompt.
 
 ```js
 const lr = await import(process.env.LR_BROWSER_LIB);
