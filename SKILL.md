@@ -87,8 +87,9 @@ qa/journeys/
   SOURCE.json                   the Liferay source to read: its qa/source folder, build, and the repository it is a worktree of (source.py checkout)
   README.md                     how to resume, rerun and extend this work (copied from assets/README.md)
   lib/                          the runtime the scripts import (liferay.py, traces.py, browser/lr.mjs,
-                                node_modules/playwright-core) and instance.py and cleanup.py, copied by run.py before
-                                every run, so scripts run, and instances and kept data are managed, without the skill
+                                node_modules/playwright-core), and instance.py, cleanup.py and serve.py (with caddy/), copied
+                                by run.py before every run, so scripts run, instances and kept data are managed, and
+                                the folder is browsed, without the skill
   SUMMARY.md                    one row per script, across all tickets
   SCENARIOS.md                  every scenario under test, across all tickets, with the run each result is from (generated)
   <KEY>/
@@ -227,7 +228,7 @@ python3 -I SKILL_DIR/scripts/run.py --copy-runtime qa/journeys
 python3 -I SKILL_DIR/scripts/source.py exclude
 ```
 
-`--copy-runtime` copies the runtime the scripts import (`liferay.py`, `traces.py`, `browser/lr.mjs`, and `node_modules/playwright-core` once `setup_browser.py` has installed it; that one only when its version changed), plus `instance.py` and `cleanup.py`, to `qa/journeys/lib/`, with a README on running scripts without the skill. `run.py` also does it before every run, so the copy always matches the skill that last ran the scripts; never edit it.
+`--copy-runtime` copies the runtime the scripts import (`liferay.py`, `traces.py`, `browser/lr.mjs`, and `node_modules/playwright-core` once `setup_browser.py` has installed it; that one only when its version changed), plus `instance.py`, `cleanup.py`, and `serve.py` with its Caddy config, to `qa/journeys/lib/`, with a README on running scripts without the skill. `run.py` also does it before every run, so the copy always matches the skill that last ran the scripts; never edit it.
 
 Do this on every run, including `--more` and reruns. Never edit the copy: change `SKILL_DIR/assets/README.md` when the workflow changes. `exclude` adds `qa/**` to `source.formatter.excludes` in the project's `source-formatter.properties`, when it has one and nothing there covers `qa/` yet, and drops entries it now covers (such as `qa/source/**`). Liferay's source formatter (`./gradlew formatSource`) must not touch anything in `qa/`: reformatting a frozen script changes its hash and unfreezes the prediction (step 8a), reformatting a Jira export changes its `source_sha`, and `qa/source/` is Liferay's own code. On `@@EDITED`, tell the user once that their `source-formatter.properties` changed and why; it is their file to commit or revert.
 

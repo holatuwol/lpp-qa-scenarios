@@ -45,7 +45,8 @@ After the run, the SCENARIOS.md of each ticket that ran and the root one are
 rewritten with the latest results (summarize.py; "@@SUMMARIZED <file>").
 
 Before the scripts run, the runtime they import (liferay.py, traces.py, browser/lr.mjs), the
-tools to create an instance and remove kept data (instance.py, cleanup.py), and
+tools to create an instance, remove kept data and browse the folder (instance.py,
+cleanup.py, serve.py with caddy/), and
 node_modules/playwright-core when setup_browser.py has installed it in the skill) is copied
 to <journeys>/lib/ ("@@RUNTIME <dir>"), <journeys> being the nearest folder
 named journeys above each script, so the scripts also run without the skill:
@@ -85,7 +86,7 @@ TOUCHED = []  # ticket folders whose scripts ran: their summaries are refreshed 
 RUNNABLE = (".groovy", ".py", ".mjs")
 
 
-RUNTIME = ("liferay.py", "traces.py", "instance.py", "cleanup.py", os.path.join("browser", "lr.mjs"))
+RUNTIME = ("liferay.py", "traces.py", "instance.py", "cleanup.py", "serve.py", os.path.join("browser", "lr.mjs"))
 
 RUNTIME_README = """# Runtime of the scenario scripts
 
@@ -119,14 +120,20 @@ Run this way, a script prints its checks and its @@RESULT line, but the run is n
 recorded: no trace, portal log, labelled results or KEPT.tsv (that is the skill's
 run.py).
 
-Two of the skill's tools are copied here too:
+Three of the skill's tools are copied here too:
 
     python3 -I qa/journeys/lib/instance.py ensure <name>    # create <name>.localhost (list; delete <name> --yes)
     python3 -I qa/journeys/lib/cleanup.py --key <KEY>       # list a ticket's kept test data; add --yes to delete it
     python3 -I qa/journeys/lib/cleanup.py --run-id <id>     # one run (the run=<id> its output starts with)
+    python3 -I qa/journeys/lib/serve.py                     # browse qa/journeys, Markdown rendered; --status, --stop
 
 Scripts keep their test data by default; cleanup.py finds it by the run id in names, in
 the instance LIFERAY_VIRTUAL_HOST (or --virtual-host) names.
+
+serve.py serves qa/journeys read-only on 127.0.0.1 (port 8090, or the next free one) with
+a local caddy binary, or else the caddy:2 Docker image, and prints "@@SERVE <url>". Start
+it only when someone asks to browse the reports: it starts a server (often a Docker
+container) on their machine. Stop it with --stop.
 
 Browser parts (.mjs) use node_modules/playwright-core here (copied with the rest) and the
 Chromium build it expects, which Playwright keeps per machine in ~/.cache/ms-playwright
@@ -161,6 +168,10 @@ def copy_runtime(root):
         target = os.path.join(lib, name)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copyfile(os.path.join(liferay.SCRIPTS_DIR, name), target)
+    # serve.py's Caddy config, which it looks for next to itself.
+    caddy = os.path.join(lib, "caddy")
+    shutil.rmtree(caddy, ignore_errors=True)
+    shutil.copytree(os.path.join(liferay.SKILL_DIR, "assets", "caddy"), caddy)
     copy_playwright(lib)
     with open(os.path.join(lib, "README.md"), "w", encoding="utf-8") as f:
         f.write(RUNTIME_README)

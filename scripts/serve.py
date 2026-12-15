@@ -11,6 +11,10 @@ server listens on 127.0.0.1 only and mounts the folder read-only. One server per
 calling it again prints the running server's URL instead of starting another. When the
 port is taken, the next free one is used.
 
+run.py copies this file and its Caddy config (lib/caddy/) to qa/journeys/lib, so the
+folder can be browsed without the skill: python3 -I qa/journeys/lib/serve.py
+(from the repository root; --root defaults to qa/journeys).
+
 Prints `@@SERVE <url> <how>` (how: docker or binary), `@@SERVE_STOPPED`, or
 `@@SERVE_UNAVAILABLE <reason>`.
 Exit codes: 0 serving (or stopped), 1 could not start.
@@ -29,8 +33,13 @@ import sys
 import time
 import urllib.request
 
-SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CADDY_DIR = os.path.join(SKILL_DIR, "assets", "caddy")
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL_DIR = os.path.dirname(HERE)
+# The copy in qa/journeys/lib (run.py makes it) has its Caddy config next to it; the skill's
+# own copy uses assets/caddy.
+CADDY_DIR = os.path.join(HERE, "caddy")
+if not os.path.isfile(os.path.join(CADDY_DIR, "Caddyfile")):
+    CADDY_DIR = os.path.join(SKILL_DIR, "assets", "caddy")
 STATE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "lpp-qa-scenarios")
 IMAGE = "caddy:2"
 
