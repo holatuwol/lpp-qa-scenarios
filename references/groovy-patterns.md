@@ -139,6 +139,51 @@ finally {
 - Indexing, previews, workflow and message-bus listeners run asynchronously. Poll for up to N seconds before you decide (`(1..30).find { sleep(1000); condition() }`). Report `MANUAL_CHECK` on timeout, not `NOT_REPRODUCED`.
 - Caches: a bug that "appears after some actions" may be a cache issue. Compare `fetch` (cached) and a fresh query, or clear with `CacheRegistryUtil.clear()` / `MultiVMPoolUtil.clear()` and say so in the output.
 
+## Diagnostic and Fix Scripts
+
+Scripts that find or repair affected data (the ones in `diagnostics/`, handed to a customer or support) are run by someone else, on a portal we do not control, often Liferay SaaS. They are not reproduction scripts: no `RUN_ID`, no `@@RESULT`, no test data. Write them so that one run is correct everywhere:
+
+- Run the whole body inside `CompanyLocalServiceUtil.forEachCompanyId`. On a self-hosted portal it visits every company, setting `CompanyThreadLocal` for each; on SaaS the company is locked (`CompanyThreadLocal.isLocked()`) and it runs once, for the request's company. So never loop over `CompanyLocalServiceUtil.getCompanies()` yourself, and never take the company from `PortalUtil.getCompanyId(actionRequest)` or `CompanyThreadLocal` outside the loop.
+- Declare `long ONLY_COMPANYID = 0` next to the other settings at the top, and make it the loop's first statement: `if (ONLY_COMPANYID > 0 && companyId != ONLY_COMPANYID) { return }` (`return` skips to the next company). 0 covers every company; a company id limits the run to that one virtual instance. Document it in the header with the other settings. If the run ends without visiting `ONLY_COMPANYID` (a wrong id, or on SaaS a company other than the one the script runs in), say so at the end, so an empty result is not mistaken for "nothing affected".
+- Pass the loop's `companyId` to every company-scoped call, and put `companyId=<id>` on every line printed inside the loop, so each line stands on its own when output is grepped or excerpted; print a total across companies at the end.
+- A filter by id (`ONLY_PLID` and the like) must skip entities of other companies: `fetch*` the entity and compare `getCompanyId()` with the loop's, rather than `get*` (which would act on it once per company, or throw).
+- The signed-in user belongs to the request's company only. When a fix records a user id in another company, use an administrator of that company (`UserLocalServiceUtil.getRoleUserIds(RoleLocalServiceUtil.getRole(companyId, RoleConstants.ADMINISTRATOR).getRoleId())`), and look it up only when something is written.
+- A fix script defaults to a dry run (`DRY_RUN = true`) that prints what it would change; it changes data only when the person sets it to `false`. Keep each unit of change in one transaction (`TransactionInvokerUtil`, see above), inside the loop.
+- Counters and other state shared across companies are declared before the loop; closures capture them by reference.
+
+```groovy
+import com.liferay.petra.function.UnsafeConsumer
+import com.liferay.portal.kernel.service.CompanyLocalServiceUtil
+
+boolean DRY_RUN = true
+long ONLY_COMPANYID = 0
+
+int companies = 0
+int total = 0
+
+CompanyLocalServiceUtil.forEachCompanyId({ Long companyId ->
+	if (ONLY_COMPANYID > 0 && companyId != ONLY_COMPANYID) {
+		return
+	}
+
+	companies++
+
+	int found = 0
+
+	// ... every lookup and change uses companyId ...
+
+	out.println("companyId=" + companyId + ": " + found + " affected")
+
+	total += found
+} as UnsafeConsumer)
+
+if (companies == 0) {
+	out.println("No company checked: ONLY_COMPANYID " + ONLY_COMPANYID + " is not this portal's (or, on SaaS, this instance's)")
+}
+
+out.println((DRY_RUN ? "DRY RUN: " : "") + "total: " + total + " affected")
+```
+
 ## Groovy Gotchas
 
 - **The console runs Groovy 2.4** (check `portal-scripting-groovy/build.gradle` for the version at hand). That rules out Java lambdas (`x -> ...`; use closures `{ x -> ... }`), method references (`Foo::bar`), try-with-resources (use `try`/`finally` and `close()`), `var`, `!in`, `!instanceof`, `?=`, and `do`/`while` loops. Anonymous inner classes work: `new UnsafeFunction() { ... }` or `{ ... } as UnsafeFunction`.

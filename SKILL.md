@@ -97,6 +97,8 @@ qa/journeys/
     related-01-<slug>.<ext>     one hypothesis per script
     regression-01-<slug>.<ext>  one code path the fix reaches, on its normal path
     <name>.part.<groovy|mjs>    helpers a .py scenario runs (never run alone)
+    diagnostics/                Groovy (and SQL) for a customer to find or fix affected data on their own portal;
+                                every Groovy one loops over CompanyLocalServiceUtil.forEachCompanyId (see "Writing Scripts")
     REPORT.md                   analysis, hypotheses, run results
     SCENARIOS.md                what each script tests, in plain words (generated from script headers)
     *.out.txt                   full output of the last run (generated)
@@ -558,6 +560,7 @@ It finds data by the run id in names, titles, friendly URLs, screen names and em
 ## Writing Scripts
 
 - Groovy: write Groovy 2.4 (no lambdas, method references or try-with-resources), and use `out.println`, never `println`.
+- Groovy that diagnoses or fixes an issue (anything under `diagnostics/`, or any script meant for a customer's portal rather than the test run) runs its whole body inside `CompanyLocalServiceUtil.forEachCompanyId({ Long companyId -> ... } as UnsafeConsumer)`, and takes the company from that loop, never from `actionRequest` or `CompanyThreadLocal`. It also has an `ONLY_COMPANYID` setting (0 = every company) that the loop checks first, so the person running it can limit it to one virtual instance. Then it covers every virtual instance on a self-hosted portal, and still runs correctly on Liferay SaaS, where the company is locked to the request's and the loop runs once. See "Diagnostic and Fix Scripts" in `references/groovy-patterns.md`.
 - Python: standard library only, plus `import liferay` (`scripts/liferay.py`: `Scenario`, `Portal.rest/jsonws/groovy/fetch`). Run under `python3 -I`, so nothing else is importable.
 - Node: ES modules; load the helper with `await import(process.env.LR_BROWSER_LIB)`; no other packages.
 - Keep every request traceable, so that missed LPPs can be judged by what scripts actually did: from Python, send HTTP only through `urllib` (`liferay.Portal`, `urlopen` or an opener of your own; never `http.client`, sockets or `curl`). In a browser part, use `run()`'s context, or sign in through `login()`; any other context must be passed to `trace(context, email)` (`'guest'` when nobody signs in). Groovy calls, Publications state and checks are recorded without any help. When a script changes state that the Publications probe cannot see, state it: `s.state(key=value)` in Python, `state({...})` in a browser part, or `out.println("@@STATE key=value")` in Groovy.
