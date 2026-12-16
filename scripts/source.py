@@ -53,6 +53,10 @@ exclude    adds qa/** (the folder that holds <journeys>) to source.formatter.exc
            there covers it, dropping entries it covers (@@EDITED): Liferay's source
            formatter must not touch the Liferay source, the Jira exports or the
            (hashed, frozen) scripts. Does nothing without that file.
+           In a Liferay Workspace (settings.gradle applies com.liferay.workspace), also
+           adds <root>/** (qa/source/**) to liferay.workspace.dir.excludes.globs in
+           gradle.properties (@@EDITED): the workspace plugin would otherwise include
+           the Liferay source's build.gradle files as subprojects and break ./gradlew.
 remove     deletes <root>/LABEL: a worktree with git worktree remove (and its
            refs/lpp/portal ref), a clone by deleting it, unless worktrees still use it.
 fetch-fix  a shallow clone has no history, so the fix commits are not in it. Finds
@@ -438,6 +442,61 @@ def exclude_from_formatter(journeys, props="source-formatter.properties"):
     print(f"@@EDITED {props}: added {entry} to {FORMATTER_KEY}", file=sys.stderr)
 
 
+WORKSPACE_EXCLUDES_KEY = "liferay.workspace.dir.excludes.globs"
+
+
+def is_liferay_workspace(settings=("settings.gradle", "settings.gradle.kts")):
+    for name in settings:
+        if os.path.isfile(name):
+            with open(name, encoding="utf-8") as f:
+                if "com.liferay.workspace" in f.read():
+                    return True
+    return False
+
+
+def exclude_from_gradle(journeys, props="gradle.properties"):
+    """Add <root>/** (qa/source/**) to liferay.workspace.dir.excludes.globs in the
+    project's gradle.properties, when the current directory is a Liferay Workspace.
+    The workspace plugin otherwise includes every build.gradle it finds under its
+    project roots as a Gradle subproject, and the Liferay source's own build files fail
+    to evaluate, so every ./gradlew command in the project breaks. The value is a
+    comma-separated list of globs matched against paths relative to the workspace."""
+    if not os.path.isfile(props) or not is_liferay_workspace():
+        return
+    root = os.path.relpath(os.path.normpath(source_root(journeys))).replace(os.sep, "/")
+    if root.startswith(".."):
+        return  # the source is not inside the project: nothing to exclude
+    entry = root + "/**"
+    with open(props, encoding="utf-8") as f:
+        text = f.read()
+    lines = text.split("\n")
+    key = re.compile(r"^(\s*)" + re.escape(WORKSPACE_EXCLUDES_KEY) + r"\s*[=:]\s*(.*)$")
+    at = next((i for i, line in enumerate(lines) if key.match(line)), None)
+    if at is not None:
+        indent, value = key.match(lines[at]).groups()
+        items = [v.strip() for v in value.split(",") if v.strip()]
+        parts = entry.split("/")
+        covered = {"**"} | {"/".join(parts[:n]) + "/**" for n in range(1, len(parts))} | {entry}
+        if covered & set(items):
+            return
+        items = [item for item in items if not item.startswith(root + "/")]  # now covered
+        lines[at] = f"{indent}{WORKSPACE_EXCLUDES_KEY}={','.join(items + [entry])}"
+    else:
+        # Keep the liferay.workspace.* block sorted when there is one, else append.
+        new = f"{WORKSPACE_EXCLUDES_KEY}={entry}"
+        block = [i for i, line in enumerate(lines) if line.startswith("liferay.workspace.")]
+        position = next((i for i in block if lines[i] > new), block[-1] + 1 if block else None)
+        if position is None:
+            tail = [""] if text.endswith("\n") else []
+            body = lines[:-1] if tail else lines
+            lines = body + ([""] if any(line.strip() for line in body) else []) + [new] + tail
+        else:
+            lines.insert(position, new)
+    with open(props, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    print(f"@@EDITED {props}: added {entry} to {WORKSPACE_EXCLUDES_KEY}", file=sys.stderr)
+
+
 def fetch_build(repo, candidates, label, remote, depth):
     """Fetch the first candidate the remote has into refs/lpp/portal/<label>."""
     tried = []
@@ -470,6 +529,7 @@ def checkout(args):
     def done(how, kind, store=None):
         info = dict(describe(dest), how=how, revision_kind=kind, store=store, **extra)
         exclude_from_formatter(args.journeys)
+        exclude_from_gradle(args.journeys)
         print(json.dumps(record(args.journeys, info), indent=2))
         return 0
 
@@ -550,6 +610,7 @@ def checkout(args):
 
 def exclude(args):
     exclude_from_formatter(args.journeys)
+    exclude_from_gradle(args.journeys)
     return 0
 
 
