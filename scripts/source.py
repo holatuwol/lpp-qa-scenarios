@@ -21,7 +21,8 @@ folder next to <journeys> named source (qa/source), which checkout adds to the
 locate     prints JSON: the source to read, the first of: the current directory when
            it is a liferay-portal checkout (the code the user works on), then
            <root>/<label> for the probed build, then the source recorded in
-           <journeys>/SOURCE.json when it is under <root>. "found": false when none;
+           <journeys>/SOURCE.json when it is under <root>; one at the build is
+           preferred over an earlier one that is not. "found": false when none;
            then "stores" lists the repositories a worktree could come from (--repo):
            the store recorded earlier, $LIFERAY_PORTAL_SRC,
            ~/dev/projects/liferay-portal-ee, ~/dev/projects/liferay-portal, and the
@@ -35,8 +36,10 @@ locate     prints JSON: the source to read, the first of: the current directory 
            source. "build" says whether the probe recorded the build (known) and, per
            store, has_build is true, false, or null when the build is unknown (no
            probe yet, or the probe failed: probe again before reading any source).
-           "next" says what to do: use the found source, check out a worktree from a
-           store (--repo, ask the user first), make a shallow clone, or probe first.
+           "next" says what to do: use the found source when it is at the build, check
+           out a worktree from a store (--repo, ask the user first), make a shallow
+           clone, or probe first. A current directory that is not at the build is never
+           the source to read: "next" then says to check out.
 checkout   makes <root>/<label> at the build, or reuses it when it is already there:
            with --repo, a worktree of that repository (git worktree add --detach),
            fetching the build from --remote into refs/lpp/portal/<label> when the
@@ -287,17 +290,28 @@ def locate(args):
         "hints": hints,
         "build": {"known": bool(candidates), "candidates": [ref for _, ref in candidates]},
     }
+    # The first source at the build wins; the current directory comes first, so the code the user
+    # works on is used when it is the build. When none is at the build, the first source is
+    # reported (revision_matches false) and "next" says to check out the build.
+    first = None
     for how, path in found:
-        if is_source(path):
-            result.update(describe(path), found=True, how=how)
-            if candidates:
-                sha = exact_build(path, candidates)
-                result["revision_matches"] = bool(sha) and sha == result.get("revision")
-                if not result["revision_matches"]:
-                    kind, fallback = has_build(path, candidates)
-                    if fallback and fallback == result.get("revision"):
-                        result["matches_fallback"] = kind  # e.g. the release tag, without the hotfix
+        if not is_source(path):
+            continue
+        entry = dict(describe(path), found=True, how=how)
+        if candidates:
+            sha = exact_build(path, candidates)
+            entry["revision_matches"] = bool(sha) and sha == entry.get("revision")
+            if not entry["revision_matches"]:
+                kind, fallback = has_build(path, candidates)
+                if fallback and fallback == entry.get("revision"):
+                    entry["matches_fallback"] = kind  # e.g. the release tag, without the hotfix
+        if first is None:
+            first = entry
+        if entry.get("revision_matches", True):
+            first = entry
             break
+    if first:
+        result.update(first)
     stores = []
     if not result["found"] or not result.get("revision_matches", True):
         for store in store_candidates(args, root):
@@ -335,20 +349,23 @@ def next_step(result, candidates, stores):
                 "checkout instead: its commit cannot be checked against the portal.")
     if result["found"] and result.get("revision_matches", True):
         return f"use {result['path']}: it is at the build"
+    # A found source not at the build (the user's own checkout at another commit) is not the source:
+    # make a worktree at the build. Never read another revision with git show <tag>:<path> instead.
+    note = ""
     if result["found"] and result.get("how") == "current directory":
-        return (f"use {result['path']} (the code the user works on) but it is not at the build: say so in "
-                "each report, and check every signature against the running portal")
+        note = (f"{result['path']} (the code the user works on) is not at the build, so do not read it, "
+                "nor another revision of it with git show: ")
     with_build = [st for st in stores if st.get("has_build")]
     if with_build:
-        return (f"checkout --repo {with_build[0]['path']}: it holds the build; ask the user first "
+        return (f"{note}checkout --repo {with_build[0]['path']}: it holds the build; ask the user first "
                 "(adds a worktree entry and a refs/lpp/portal ref to its .git)")
     full = [st for st in stores if not st.get("shallow")]
     if full:
         has = f" (it has only the {full[0]['has_fallback']}, without the hotfix's changes)" if full[0].get("has_fallback") else ""
-        return (f"checkout --repo {full[0]['path']}: it lacks the exact build{has}, which checkout fetches "
+        return (f"{note}checkout --repo {full[0]['path']}: it lacks the exact build{has}, which checkout fetches "
                 f"({candidates[0][1]}) from the EE remote; ask the user first. Otherwise checkout without "
                 "--repo (a shallow clone; ask first)")
-    return "checkout (a shallow clone into qa/source; ask the user first)"
+    return f"{note}checkout (a shallow clone into qa/source; ask the user first)"
 
 
 def ignore_root(root):

@@ -153,6 +153,9 @@ def main():
     bad = [k for k in args.keys if not KEY.match(k)]
     if bad:
         sys.exit("Not ticket keys: " + " ".join(bad))
+    made_up = [k for k in args.keys if k.startswith("PLACEHOLDER-")]
+    if made_up:
+        sys.exit("Not in Jira (written from a description; see SKILL.md): " + " ".join(made_up))
     return cmd_urls(args) if args.cmd == "urls" else cmd_collect(args)
 
 
