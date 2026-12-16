@@ -21,6 +21,7 @@
 // that signs in through login(); call trace(context) for any other context.
 
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -109,6 +110,7 @@ const LOGIN_NS = '_com_liferay_login_web_portlet_LoginPortlet_';
 
 const TRACE = process.env.LR_TRACE || '';
 const traced = new WeakMap();
+let traceSeq = 0;
 const STATIC = /(\/combo\?|\/o\/frontend-|\/o\/js[_/]|\.js(\?|$)|\.woff2?(\?|$)|\.ttf(\?|$)|\.map(\?|$))/;
 
 export function traceEvent(event) {
@@ -155,11 +157,20 @@ export function trace(context, who = 'guest') {
 			first = first.redirectedFrom();
 		}
 		const headers = response.headers();
+		const ct = (headers['content-type'] || '').split(';')[0].trim();
+		const id = `b${process.pid}-${++traceSeq}`;
+		// Written now, so it lands before the checks that follow; the fingerprint of an image
+		// body follows as its own event once the body is in (traces.py merges it by id).
 		traceEvent({
 			k: 'req', ch: 'browser', m: request.method(), url: localUrl(first.url()),
-			final: first === request ? null : localUrl(request.url()), status,
-			ct: (headers['content-type'] || '').split(';')[0].trim(), who: info.who,
+			final: first === request ? null : localUrl(request.url()), status, ct, who: info.who, id,
 		});
+		if (TRACE && status >= 200 && status < 300 && ct.startsWith('image/')) {
+			response.body().then(
+				(body) => traceEvent({ k: 'fp', id, fp: crypto.createHash('sha256').update(body).digest('hex').slice(0, 16) }),
+				() => {},
+			);
+		}
 	});
 	context.on('requestfailed', (request) => {
 		if (request.resourceType() === 'script' || STATIC.test(request.url())) {

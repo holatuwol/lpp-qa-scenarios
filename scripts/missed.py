@@ -19,7 +19,18 @@ decide  The later ticket's own reproduce.* is the judge. For every label (runs/<
         same request in the same state (who, Publications on, which publication the user
         works in, the previewed publication's status) with another outcome under the bug.
         A tracking script counts only when it made that request in that state, got the
-        bug's outcome, and a check of it failed on it.
+        bug's outcome, and a check of it failed on it. When the bug serves the wrong version
+        of a file (same status and type, other content), the request is told apart by the
+        fingerprint traces.py records for image bodies: one stable fingerprint where the bug
+        shows, another where it does not. Since every script serves its own files, a script
+        observes such a request when its own content for it changed the same stable way
+        between the labels (and a check failed on it where the bug showed). When the fix
+        works by changing the URL the portal builds (a parameter added), the request that
+        shows the bug never occurs where it is gone: a request in a failing check under the
+        bug counts when a request to the same endpoint in the same situation (who, Publications
+        on, where the user works; not the preview, which the URL itself sets), with another query,
+        takes its place there with another outcome or content. A script observes it only
+        when its own request in that state changed between the labels too.
         Decisions:
           CAUGHT       some ORIGINAL script tracks the bug and observed the request that
                        shows it (named, with whether it was a frozen prediction or only
@@ -119,27 +130,103 @@ def state_key(r):
     return tuple(sorted(r["state"].items()))
 
 
+def endpoint(shape_text):
+    """A request shape without its query: the same endpoint under another URL form."""
+    return shape_text.split("?")[0]
+
+
+def situation(state):
+    """The part of a request's state that does not come from its own URL: who made it,
+    whether Publications is on, and whether the user works in production or a publication.
+    The previewed publication comes from previewCTCollectionId in the URL, so a fix that adds
+    that parameter changes it; a replaced request is compared by situation alone."""
+    s = dict(state)
+    working = s.get("working")
+    return (s.get("who"), s.get("publications"),
+            "a publication" if working in ("another publication", "previewed publication") else working)
+
+
+def request_changes(folder, script, present, absent):
+    """How a script's requests changed between the labels, as {(shape, state): (key under
+    the absent labels, "outcome" | "content")}. The absent counterpart is the same request
+    in the same state, or, when that request never occurs there, a request to the same
+    endpoint in the same situation (situation(): the state apart from what the URL itself
+    says) with another query: the portal now builds another URL for it (a fix that adds a
+    parameter). It changed when the outcomes differ, or when every
+    run under the present labels served one body (one fingerprint) and every run under the
+    absent labels served another. Content that differs from run to run (a run id in the
+    file) is not stable, so it never counts."""
+    def seen(labels):
+        outcomes, fps = {}, {}
+        for label in labels:
+            for run in script_requests(folder, label, script):
+                for r in run:
+                    key = (r["shape"], state_key(r))
+                    outcomes.setdefault(key, set()).add(r["outcome"])
+                    if r.get("fp") and r["outcome"].startswith("2"):
+                        fps.setdefault(key, set()).add(r["fp"])
+        return outcomes, fps
+    (p_out, p_fp), (a_out, a_fp) = seen(present), seen(absent)
+    result = {}
+    for key, outcomes in p_out.items():
+        shape_, state = key
+        if key in a_out:
+            counterparts = [key]
+        else:
+            counterparts = [k for k in a_out if endpoint(k[0]) == endpoint(shape_) and k[0] != shape_
+                            and situation(k[1]) == situation(state)]
+        for other in counterparts:
+            if outcomes.isdisjoint(a_out[other]):
+                result[key] = (other, "outcome")
+                break
+            if len(p_fp.get(key, ())) == 1 and len(a_fp.get(other, ())) == 1 and p_fp[key] != a_fp[other]:
+                result[key] = (other, "content")
+                break
+    return result
+
+
 def discriminators(l_dir, repro, present, absent):
-    """The requests of LATER's reproduction that tell the bug from no bug: the same request
-    in the same state with another outcome under a label where it did not reproduce. Without
-    a traced contrast, the requests in its failing check windows that did not succeed."""
-    seen_present, seen_absent, failing = {}, {}, {}
+    """The requests of LATER's reproduction that tell the bug from no bug:
+      - contrast: the same request in the same state with another outcome under a label
+        where it did not reproduce;
+      - content: the same request and state, the same status and type, but stably other
+        content (the wrong version of a file);
+      - replaced: a request in a failing check under the bug that never occurs where the bug
+        is gone, where a request to the same endpoint in the same situation (who, Publications,
+        where the user works) with another query takes its place with another outcome or
+        content (the fix changed the URL the portal builds).
+    Without a traced contrast, the requests in its failing check windows that did not
+    succeed."""
+    seen_present, seen_absent, failing, in_window = {}, {}, {}, set()
     for label in present:
         for run in script_requests(l_dir, label, repro):
             for r in run:
                 key = (r["shape"], state_key(r))
                 seen_present.setdefault(key, (r, set()))[1].add(r["outcome"])
-                if r["in_failing_window"] and r["outcome"][0] in "45":
-                    failing.setdefault(key, (r, set()))[1].add(r["outcome"])
+                if r["in_failing_window"]:
+                    in_window.add(key)
+                    if r["outcome"][0] in "45":
+                        failing.setdefault(key, (r, set()))[1].add(r["outcome"])
     for label in absent:
         for run in script_requests(l_dir, label, repro):
             for r in run:
                 seen_absent.setdefault((r["shape"], state_key(r)), set()).add(r["outcome"])
     found = []
+    changed = request_changes(l_dir, repro, present, absent)
     for key, (r, outcomes) in seen_present.items():
+        base = {"shape": r["shape"], "state": r["state"], "family": r["family"], "bug": sorted(outcomes)}
         if key in seen_absent and outcomes.isdisjoint(seen_absent[key]):
-            found.append({"shape": r["shape"], "state": r["state"], "family": r["family"],
-                          "bug": sorted(outcomes), "no_bug": sorted(seen_absent[key]), "how": "contrast"})
+            found.append(dict(base, no_bug=sorted(seen_absent[key]), how="contrast"))
+        elif key not in changed:
+            continue
+        elif changed[key][0] == key:
+            # Same status and type with and without the bug, but other content: the wrong
+            # version of a file. A script matches it only by its own stable content change.
+            found.append(dict(base, no_bug=sorted(seen_absent[key]), how="content", content=True))
+        elif key in in_window:
+            other, kind = changed[key]
+            found.append(dict(base, no_bug=sorted(seen_absent[other]), how="replaced", replaced_by=other[0],
+                              content=kind == "content", needs_change=True))
     if not found:
         for key, (r, outcomes) in failing.items():
             found.append({"shape": r["shape"], "state": r["state"], "family": r["family"],
@@ -147,8 +234,11 @@ def discriminators(l_dir, repro, present, absent):
     return found, bool(seen_present)
 
 
-def closeness(requests_, discs):
-    """The closest match of a script's requests to any discriminator, as a dict or None."""
+def closeness(requests_, discs, changed=None):
+    """The closest match of a script's requests to any discriminator, as a dict or None.
+    changed: request_changes() of the script, which a content or replaced discriminator
+    needs: the script observed it only when its own request changed between the labels."""
+    changed = changed or {}
     best = None
     for r in requests_:
         for d in discs:
@@ -161,6 +251,8 @@ def closeness(requests_, discs):
             else:
                 continue
             observed = level == "same" and r["outcome"] in d["bug"] and r["in_failing_window"]
+            if observed and (d.get("content") or d.get("needs_change")):
+                observed = (r["shape"], state_key(r)) in changed
             rank = (observed, LEVELS.index(level), r["outcome"] in d["bug"], r["in_failing_window"])
             if best is None or rank > best["rank"]:
                 diff = [f"{k}: {r['state'].get(k)} (bug: {v})" for k, v in d["state"].items()
@@ -215,10 +307,12 @@ def decide(journeys, original, later):
     closest, per_disc = {}, {d["shape"]: [] for d in discs}
     for script in sorted({s for _, (_, v) in per_label.items() for s in v}):
         best, best_per = None, {}
+        changed = request_changes(o_dir, script, present_labels, absent_labels) \
+            if any(d.get("content") or d.get("needs_change") for d in discs) else {}
         for label in present_labels:
             for run in script_requests(o_dir, label, script):
                 for d in discs:
-                    c = closeness(run, [d])
+                    c = closeness(run, [d], changed)
                     if c and (d["shape"] not in best_per or c["rank"] > best_per[d["shape"]]["rank"]):
                         best_per[d["shape"]] = dict(c, label=label)
         for shape_, c in best_per.items():
@@ -241,7 +335,8 @@ def decide(journeys, original, later):
     flaky_at_present = sorted({s for _, _, fl in present for s in fl})
     decision = None
     if caught and not attributable and unverified:
-        what = ("LATER's reproduce has no trace that tells the bug from no bug: rerun it under "
+        what = ("LATER's reproduce has no trace that tells the bug from no bug (traces recorded before "
+                "content fingerprints cannot show a wrong version of a file): rerun it under "
                 + ", ".join(present_labels + absent_labels) if not discs else
                 "these ORIGINAL scripts track the bug but have no trace under " + ", ".join(present_labels)
                 + ": " + ", ".join(sorted({x for x, _, _ in unverified})) + "; rerun them there")
@@ -304,10 +399,24 @@ def decide(journeys, original, later):
     md += ["", f"**{decision[0]}**: {decision[1]}.", ""]
     md += ["## The Request That Shows the Bug", ""]
     if discs:
-        md += [f"From `{later}`'s reproduction traces ({discs[0]['how']}): the outcome under the bug, and without it.", "",
+        hows = ", ".join(sorted({d["how"] for d in discs}))
+        md += [f"From `{later}`'s reproduction traces ({hows}): the outcome under the bug, and without it.", "",
                "| Request | State | With the bug | Without |", "|---|---|---|---|"]
         md += [f"| `{d['shape']}` | {', '.join(f'{k} {v}' for k, v in d['state'].items())} | "
-               f"{', '.join(d['bug'])} | {', '.join(d['no_bug']) or '—'} |" for d in discs]
+               f"{', '.join(d['bug'])}{' (one version)' if d.get('content') else ''} | "
+               f"{'`' + d['replaced_by'] + '`: ' if d.get('replaced_by') else ''}"
+               f"{', '.join(d['no_bug']) or '—'}{' (another version: other content)' if d.get('content') else ''} |"
+               for d in discs]
+        if any(d.get("replaced_by") for d in discs):
+            md += ["", "A replaced request never occurs where the bug is gone: the portal sends another URL to the "
+                   "same endpoint in the same situation instead (who, Publications on, where the user works; the fix "
+                   "changed the URL it builds, which can also change what the URL previews). A script observes "
+                   "it only when its own request in that state also changed between the labels, in outcome or "
+                   "content, whether it kept its URL or the portal rewrote it."]
+        if any(d.get("content") for d in discs):
+            md += ["", "A request marked as a version difference answers with the same status and type either way; "
+                   "its content (the body's fingerprint) differs, the same in every run of a label. A script "
+                   "observes it only when its own request's content changed the same stable way between the labels."]
     else:
         md += [f"None yet: `{later}`'s reproduction has {'no failing request in its traces' if later_traced else 'no traces'}. "
                "Rerun it with run.py under the labels above."]

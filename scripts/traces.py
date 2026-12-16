@@ -4,9 +4,11 @@ Recording (automatic while LR_TRACE names a file; run.py sets it per script and 
   - every HTTP request a Python scenario makes through urllib (liferay.Portal, urlopen,
     or its own opener) becomes {"k": "req", "ch": "py", ...}: method, URL, final status,
     content type, and who made it (the Basic auth user, the user an opener signed in as,
-    or "guest");
+    or "guest"); a 2xx image response also gets "fp", a fingerprint of its body (the
+    caller still reads the body as usual);
   - every final response a browser context of lr.mjs receives becomes {"ch": "browser"},
-    with redirects folded into the request that started them;
+    with redirects folded into the request that started them; for a 2xx image, a
+    {"k": "fp", "id": ...} event with its body's fingerprint follows, merged by id;
   - after every Groovy call, every POST to a Publications endpoint, and before and after
     each browser part, a probe snapshot {"k": "probe"}: whether Publications is on, which
     publication each user works in, and the status of each publication;
@@ -24,6 +26,8 @@ Standard library only.
 """
 
 import base64
+import hashlib
+import io
 import json
 import os
 import re
@@ -32,6 +36,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import urllib.response
 
 ENV = "LR_TRACE"
 _local = threading.local()
@@ -81,6 +86,32 @@ def _who(opener, request):
     return getattr(opener, "_lr_who", None) or "guest"
 
 
+FP_MAX = 50 * 1024 * 1024
+
+
+def fingerprint(body):
+    """A short content fingerprint of a response body: which bytes were served."""
+    return hashlib.sha256(body).hexdigest()[:16]
+
+
+class _Buffered(urllib.response.addinfourl):
+    """A response whose body was read to fingerprint it, still readable by the caller."""
+
+    def getheader(self, name, default=None):
+        return self.headers.get(name, default)
+
+
+def _fingerprinted(response, ctype):
+    """Read a 2xx image body to fingerprint it, and hand the caller an equivalent response."""
+    length = response.headers.get("Content-Length")
+    if not (200 <= response.status < 300 and ctype.startswith("image/")) or (
+            length and length.isdigit() and int(length) > FP_MAX):
+        return response, None
+    body = response.read()
+    response.close()
+    return _Buffered(io.BytesIO(body), response.headers, response.geturl(), response.status), fingerprint(body)
+
+
 def _traced_open(self, fullurl, data=None, timeout=None, **kw):
     if not enabled():
         if timeout is None:
@@ -97,13 +128,15 @@ def _traced_open(self, fullurl, data=None, timeout=None, **kw):
             self._lr_who = login
     groovy = path.startswith(CONSOLE_PATH) and body is not None and b"runScript" in bytes(body)
     console = path.startswith(CONSOLE_PATH) or "LoginPortlet" in url or path.startswith("/c/portal/login")
-    status, ctype, final = None, "", url
+    status, ctype, final, fp = None, "", url, None
     try:
         if timeout is None:
             response = _original_open(self, fullurl, data, **kw)
         else:
             response = _original_open(self, fullurl, data, timeout, **kw)
         status, ctype, final = response.status, response.headers.get("Content-Type", ""), response.geturl()
+        if not console:
+            response, fp = _fingerprinted(response, ctype.split(";")[0].strip())
         return response
     except urllib.error.HTTPError as e:
         status, ctype, final = e.code, (e.headers.get("Content-Type", "") if e.headers else ""), e.geturl()
@@ -115,7 +148,8 @@ def _traced_open(self, fullurl, data=None, timeout=None, **kw):
         if not console:
             write({"k": "req", "ch": "py", "m": request.get_method(), "url": _local_url(url),
                    "final": _local_url(final) if final != url else None, "status": status,
-                   "ct": ctype.split(";")[0].strip(), "who": _who(self, request)})
+                   "ct": ctype.split(";")[0].strip(), "who": _who(self, request),
+                   **({"fp": fp} if fp else {})})
         if groovy or (request.get_method() != "GET" and CT_URL.search(url) and not console):
             probe()
 
@@ -257,9 +291,13 @@ def outcome(status, ctype):
 def requests(events, admin=None):
     """Requests with shape, state features, outcome and failing-check window flags."""
     state = {"publications": None, "working": {}, "status": {}}
-    result, window = [], []
+    result, window, by_id = [], [], {}
     for e in events:
         k = e.get("k")
+        if k == "fp":
+            if e.get("id") in by_id:
+                by_id[e["id"]]["fp"] = e.get("fp")
+            continue
         if k == "start":
             admin = admin or e.get("admin")
         elif k == "probe" and any(e.get(x) not in (None, {}) for x in ("publications", "working", "status")):
@@ -281,6 +319,8 @@ def requests(events, admin=None):
             r["outcome"] = outcome(e.get("status"), e.get("ct"))
             r["state"] = features(e, state, admin)
             r["in_failing_window"] = False
+            if e.get("id"):
+                by_id[e["id"]] = r
             result.append(r)
             window.append(r)
         elif k == "check" and not e.get("ok"):
