@@ -128,7 +128,15 @@ qa/journeys/
 
 ### 1. Orient
 
-1. Make sure every ticket to process has a `qa/scenarios/<KEY>.json`. Ignore other files, such as `*:Zone.Identifier`. When the user named keys that have no file, or there is no `qa/scenarios/` at all, get them through the user's browser, which is already signed in to Jira (never ask for a password or API token):
+1. Make sure every ticket to process has a `qa/scenarios/<KEY>.json`. Ignore other files, such as `*:Zone.Identifier`. When the user named keys that have no file, or there is no `qa/scenarios/` at all, download them with the Jira session of the user's Firefox, which is already signed in to Jira (never ask for a password, API token or cookie), without asking:
+
+   ```bash
+   python3 -I SKILL_DIR/scripts/request_tickets.py fetch KEY [...]
+   ```
+
+   It reads the `tenant.session.token` cookie that Firefox keeps for the Jira host (`scripts/firefox_cookies.py`: Windows Firefox through WSL, then Linux Firefox; `FIREFOX_PROFILE` picks one profile; it never writes to the profile), requests each missing key from the Jira REST API, and writes the same JSON a saved page would hold to `qa/scenarios/<KEY>.json`. `SAVED` and `ALREADY` mean the file is there. `NOT_FOUND` means Jira has no such ticket, or this session cannot see it: tell the user. When it exits with 2 (`LOGIN`: Firefox has no Jira session, or it expired), open the Jira site in Firefox (`wslbrowser https://liferay.atlassian.net` under WSL, `xdg-open` elsewhere, in the background), ask the user (with the question tool when you have one) to sign in there and wait about 15 seconds so Firefox writes its session to disk, then run `fetch` again, once; do not loop. It only reads from Jira.
+
+   Only when the user does not use Firefox, or `fetch` still cannot sign in, fall back to having the browser save each page:
 
    ```bash
    python3 -I SKILL_DIR/scripts/request_tickets.py urls --open KEY [...]
@@ -142,7 +150,7 @@ qa/journeys/
 
    `SAVED` copied the file to `qa/scenarios/`. `LOGIN` means the browser saved a sign-in or error page: ask the user to sign in to Jira, then save it again. `MISSING` means no new file was found: ask where the browser saved it, and pass that folder with `--downloads`. Continue with the tickets you have, and say which ones are still missing.
 
-   After step 2, look at each ticket's **Links** for the fix ticket (`is fixed by LPD-...`) and closely related tickets (`relates`). In `blind` and `scored` mode the blind `ticket.md` shows only the fix link: offer to fetch only the fix ticket, and extract it with the same `--cutoff`. In `hindsight` mode, offer to fetch any of them the same way: their descriptions and comments often explain the root cause, and they feed steps 3 and 5. Save them as `qa/scenarios/<KEY>.json` only when the user wants them processed as tickets too; otherwise collect them into `qa/journeys/<ticket>/linked/` with `--scenarios`, and read them with `extract_tickets.py --scenarios qa/journeys/<ticket>/linked --out qa/journeys/<ticket>/linked`.
+   After step 2, look at each ticket's **Links** for the fix ticket (`is fixed by LPD-...`) and closely related tickets (`relates`). In `blind` and `scored` mode the blind `ticket.md` shows only the fix link: offer to fetch only the fix ticket (`request_tickets.py fetch`, with `--scenarios` as below), and extract it with the same `--cutoff`. In `hindsight` mode, offer to fetch any of them the same way: their descriptions and comments often explain the root cause, and they feed steps 3 and 5. Save them as `qa/scenarios/<KEY>.json` only when the user wants them processed as tickets too; otherwise collect them into `qa/journeys/<ticket>/linked/` with `--scenarios`, and read them with `extract_tickets.py --scenarios qa/journeys/<ticket>/linked --out qa/journeys/<ticket>/linked`.
 2. **Ask how to proceed**, unless the user passed `--mode` or no ticket will have scripts generated in this run (tickets that already have scripts keep the mode recorded in their `REPORT.md`). Ask once per run, before anything is extracted, with one question (use the question tool when you have one). Say what was found: which tickets name a fix (`extract_tickets.py --fixes` prints `KEY<TAB>fix keys`; it reads only the links), and that the source holds the fix's later history. Offer:
    - **Blind, then score (recommended):** scripts are written from what was known when the fix landed, frozen, then compared with what actually broke later. Measures whether the skill predicts regressions.
    - **Blind only:** the same, without looking at the later history at all.
@@ -472,8 +480,7 @@ Use this when a later LPP turned out to be something the skill should have found
 1. **Get the tickets.** `ORIGINAL` needs a `qa/scenarios/ORIGINAL.json`. When it has no scripts yet, no test of it could have caught `LATER`: offer to process it first in `scored` mode (the honest baseline), so that step 5 has scripts to judge. Download `LATER` into `qa/scenarios/` like any ticket (step 1.1), and record the pair in `qa/scenarios/MISSED.tsv`, unless it is there already (a line the user added). Create the file with its header line when it does not exist, and never change or remove lines in it: the user edits it.
 
    ```bash
-   python3 -I SKILL_DIR/scripts/request_tickets.py urls --open LATER
-   python3 -I SKILL_DIR/scripts/request_tickets.py collect LATER
+   python3 -I SKILL_DIR/scripts/request_tickets.py fetch LATER      # urls --open + collect when it cannot sign in (step 1.1)
    printf 'missed\tfrom\tadded\n' > qa/scenarios/MISSED.tsv        # only when the file does not exist
    printf 'LATER\tORIGINAL\t%s\n' "$(date +%F)" >> qa/scenarios/MISSED.tsv
    ```

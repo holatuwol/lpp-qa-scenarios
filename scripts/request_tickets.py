@@ -2,9 +2,18 @@
 """Get Jira ticket exports through the user's own browser (their Jira sign-in), no token.
 
 Usage:
+    request_tickets.py fetch   [--jira URL] [--scenarios DIR] [--force] KEY [...]
     request_tickets.py urls    [--jira URL] [--scenarios DIR] [--open] [--force] KEY [...]
     request_tickets.py collect [--scenarios DIR] [--since-minutes N] [--downloads DIR ...] KEY [...]
 
+fetch    Downloads each key not yet in --scenarios straight from the Jira REST API with
+         the Jira session cookie (tenant.session.token) that Firefox keeps for the Jira
+         host (firefox_cookies.py: Windows Firefox through WSL, then Linux Firefox;
+         FIREFOX_PROFILE picks one profile), and writes <scenarios>/<KEY>.json. Prints
+         one line per key: SAVED, ALREADY, NOT_FOUND (no such ticket, or this session
+         cannot see it) or ERROR. Exit code 0 when every key is present, 1 otherwise,
+         2 when Firefox has no valid Jira session (LOGIN: sign in to Jira in Firefox,
+         wait ~15 seconds so it writes the session to disk, and run again). Only reads.
 urls     Prints, for each key not yet in --scenarios, the REST URL that returns the
          ticket as JSON (the same format extract_tickets.py reads). With --open, also
          opens each URL in the default browser (Windows browser from WSL, xdg-open on
@@ -30,6 +39,12 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from firefox_cookies import get_firefox_cookies
 
 FIELDS_EXPAND = "renderedFields,names"
 KEY = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
@@ -97,6 +112,64 @@ def cmd_urls(args):
     return 0
 
 
+EXIT_LOGIN_REQUIRED = 2
+
+
+def cmd_fetch(args):
+    host = re.sub(r"^https?://", "", args.jira.rstrip("/")).split("/")[0]
+    wanted = [k for k in args.keys if args.force or not existing(args.scenarios, k)]
+    for key in args.keys:
+        if key not in wanted:
+            print(f"ALREADY\t{key}\t{existing(args.scenarios, key)}")
+    if not wanted:
+        return 0
+    cookies = get_firefox_cookies(host, ["tenant.session.token"])
+    if cookies is None:
+        print(f"LOGIN\tno Firefox profile has a {host} session: sign in to {args.jira} in Firefox, wait ~15 seconds, then run this again")
+        return EXIT_LOGIN_REQUIRED
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect)
+    os.makedirs(args.scenarios, exist_ok=True)
+    missing = 0
+    for key in wanted:
+        request = urllib.request.Request(ticket_url(args.jira, key), headers={
+            "Accept": "application/json",
+            "Cookie": "; ".join(f"{n}={v}" for n, v in cookies.items()),
+        })
+        try:
+            with opener.open(request, timeout=60) as response:
+                body = response.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403) or 300 <= e.code < 400:
+                print(f"LOGIN\tJira returned {e.code}, the Firefox session has expired: sign in to {args.jira} in Firefox, wait ~15 seconds, then run this again")
+                return EXIT_LOGIN_REQUIRED
+            missing += 1
+            print(f"NOT_FOUND\t{key}\tJira returned {e.code}" if e.code == 404 else f"ERROR\t{key}\tJira returned {e.code}")
+            continue
+        except (urllib.error.URLError, OSError) as e:
+            missing += 1
+            print(f"ERROR\t{key}\t{e}")
+            continue
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError:
+            print(f"LOGIN\tJira did not return JSON for {key}, the Firefox session has expired: sign in to {args.jira} in Firefox, wait ~15 seconds, then run this again")
+            return EXIT_LOGIN_REQUIRED
+        if not (isinstance(data, dict) and data.get("key") and data.get("fields") is not None):
+            missing += 1
+            print(f"ERROR\t{key}\tnot an issue: {body[:200]}")
+            continue
+        target = os.path.join(args.scenarios, f"{key}.json")
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(body)
+        print(f"SAVED\t{key}\t{target}")
+    return 1 if missing else 0
+
+
 def cmd_collect(args):
     cutoff = time.time() - args.since_minutes * 60
     wanted = set(args.keys)
@@ -137,14 +210,15 @@ def cmd_collect(args):
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("urls", "collect"):
+    for name in ("fetch", "urls", "collect"):
         p = sub.add_parser(name)
         p.add_argument("--scenarios", default="qa/scenarios")
         p.add_argument("keys", nargs="+")
-        if name == "urls":
+        if name in ("fetch", "urls"):
             p.add_argument("--jira", default=os.environ.get("JIRA_URL", "https://liferay.atlassian.net"))
-            p.add_argument("--open", action="store_true")
             p.add_argument("--force", action="store_true")
+        if name == "urls":
+            p.add_argument("--open", action="store_true")
         else:
             p.add_argument("--since-minutes", type=int, default=120)
             p.add_argument("--downloads", action="append")
@@ -156,7 +230,7 @@ def main():
     made_up = [k for k in args.keys if k.startswith("PLACEHOLDER-")]
     if made_up:
         sys.exit("Not in Jira (written from a description; see SKILL.md): " + " ".join(made_up))
-    return cmd_urls(args) if args.cmd == "urls" else cmd_collect(args)
+    return {"fetch": cmd_fetch, "urls": cmd_urls, "collect": cmd_collect}[args.cmd](args)
 
 
 if __name__ == "__main__":
